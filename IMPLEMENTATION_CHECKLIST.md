@@ -29,7 +29,7 @@
 
 ## E. Conformance & Correctness
 - [x] Unit tests for tuple generator, degree sampling, `TranslateEncodingSymbolId`, LDPC/HDPC construction.
-- [ ] Header parse/build tests: version/flags/objectId/otiId/sequence/FPI/inline OTI.
+- [x] Header parse/build tests: version/flags/objectId/otiId/sequence/FPI/inline OTI.
 - [ ] Property tests: encode → shuffle/loss → decode; assert equality to original bytes (trimmed to `F`).
 - [ ] Systematic flag test: first `K` ESIs produce source symbols.
 - [ ] Decoder states: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed` validated.
