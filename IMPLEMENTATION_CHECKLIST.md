@@ -8,11 +8,11 @@
 - [ ] All encode/decode methods allocate **nothing** after `Initialize` (verify with GC/ETW).
 
 ## B. Pooling Implementation
-- [ ] Add encoder/decoder pools to `RaptorQ_Version1` (e.g., `ConcurrentQueue<T>`).
-- [ ] `RentEncoder` dequeues or creates `FountainEncoderV1`, then calls `Initialize(maxObjectBytes, options)`.
-- [ ] `ReturnEncoder` enqueues without allocations.
-- [ ] `RentDecoder` dequeues or creates `FountainDecoderV1`, then calls `Initialize(maxObjectBytes, options)`.
-- [ ] `ReturnDecoder` calls `Reset()` then enqueues.
+- [x] Add encoder/decoder pools to `RaptorQ_Version1` (e.g., `ConcurrentQueue<T>`).
+- [x] `RentEncoder` dequeues or creates `FountainEncoderV1`, then calls `Initialize(maxObjectBytes, options)`.
+- [x] `ReturnEncoder` enqueues without allocations.
+- [x] `RentDecoder` dequeues or creates `FountainDecoderV1`, then calls `Initialize(maxObjectBytes, options)`.
+- [x] `ReturnDecoder` calls `Reset()` then enqueues.
 - [ ] Multi‑thread soak test: rent/return under contention shows no data races or leaks.
 
 ## C. SIMD & Hot Paths

@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
@@ -6,26 +7,61 @@ namespace RaptorQ;
 
 public partial class RaptorQ_Version1 : IFountain
 {
+    private readonly ConcurrentQueue<FountainEncoderV1> _encoderPool = new();
+    private readonly ConcurrentQueue<FountainDecoderV1> _decoderPool = new();
+
     public IFountainEncoder RentEncoder(int maxObjectBytes, in FountainEncoderOptions options)
     {
-        throw new NotImplementedException();
+        if (!_encoderPool.TryDequeue(out var encoder))
+        {
+            encoder = new FountainEncoderV1();
+        }
+
+        encoder.Initialize(maxObjectBytes, in options);
+        return encoder;
     }
 
     public void ReturnEncoder(IFountainEncoder encoder)
     {
-        throw new NotImplementedException();
+        if (encoder is null)
+        {
+            throw new ArgumentNullException(nameof(encoder));
+        }
+
+        if (encoder is not FountainEncoderV1 concrete)
+        {
+            throw new ArgumentException("Encoder instance was not created by this implementation.", nameof(encoder));
+        }
+
+        _encoderPool.Enqueue(concrete);
     }
 
     public IFountainDecoder RentDecoder(int maxObjectBytes, in FountainDecoderOptions options)
     {
-        throw new NotImplementedException();
+        if (!_decoderPool.TryDequeue(out var decoder))
+        {
+            decoder = new FountainDecoderV1();
+        }
+
+        decoder.Initialize(maxObjectBytes, in options);
+        return decoder;
     }
 
     public void ReturnDecoder(IFountainDecoder decoder)
     {
-        throw new NotImplementedException();
-    }
+        if (decoder is null)
+        {
+            throw new ArgumentNullException(nameof(decoder));
+        }
 
+        if (decoder is not FountainDecoderV1 concrete)
+        {
+            throw new ArgumentException("Decoder instance was not created by this implementation.", nameof(decoder));
+        }
+
+        concrete.Reset();
+        _decoderPool.Enqueue(concrete);
+    }
     // =========================
     // Fountain Encoder (V1)
     // =========================
