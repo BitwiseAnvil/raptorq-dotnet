@@ -1,50 +1,58 @@
 # IMPLEMENTATION_CHECKLIST.md
 
-> Tick every box before merging. Keep evidence (bench numbers, allocation traces) attached to the PR.
+> **Merge only when every box is ticked. Attach evidence (perf CSVs, allocation traces, disasm diffs) to the PR.**
 
 ## A. Guard Rails
 - [ ] `PublicAPI.cs` untouched (diff check).
-- [ ] `RaptorQ_Version1.cs` remains a single file.
-- [ ] All encode/decode methods allocate **nothing** after `Initialize` (verify with GC/ETW).
+- [ ] `RaptorQ_Version1.cs` remains a **single file** (no multi‑file split).
+- [ ] All encode/decode methods allocate **nothing** after `Initialize` (verify via EventPipe/GC/ETW).
+- [ ] Internals remain **lock‑less**; pooling is outside hot paths.
 
-## B. Pooling Implementation
-- [x] Add encoder/decoder pools to `RaptorQ_Version1` (e.g., `ConcurrentQueue<T>`).
-- [x] `RentEncoder` dequeues or creates `FountainEncoderV1`, then calls `Initialize(maxObjectBytes, options)`.
-- [x] `ReturnEncoder` enqueues without allocations.
-- [x] `RentDecoder` dequeues or creates `FountainDecoderV1`, then calls `Initialize(maxObjectBytes, options)`.
-- [x] `ReturnDecoder` calls `Reset()` then enqueues.
-- [x] Multi‑thread soak test: rent/return under contention shows no data races or leaks.
+## B. Pooling
+- [ ] Encoder/Decoder pools exist in `RaptorQ_Version1` (growable).
+- [ ] `Rent*` initializes instance; `Return*` scrubs (`Reset` for decoder) and enqueues.
+- [ ] Multi‑thread soak test shows no leaks, no races; pool size behaves as expected.
 
 ## C. SIMD & Hot Paths
-- [x] Introduce `Simd` helpers with **Vector512->256->128->64->32->16->8->4->2->1** walkdown and **no** `IsSupported` checks.
-- [x] Replace `SymbolXor` with `Simd.Xor`.
-- [x] Replace `MultiplyAdd` with `Simd.MulAddByConst` (fast-path 0/1).
-- [x] Replace `SymbolMultiply` with `Simd.MulInPlace` (fast-path 0/1).
-- [x] Use `Simd.Xor/Copy/Clear` in solver row/column swaps and RHS updates.
-- [ ] (Optional B‑mode) Implement nibble‑LUT shuffle path for multiply‑by‑constant.
+- [ ] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
+- [ ] `SymbolXor`, `MultiplyAdd`, `SymbolMultiply`, row ops use `Simd` helpers.
+- [ ] **GF(256) 64 KiB** multiply table built once (static or in `Initialize`), reused by both enc/dec.
+- [ ] Optional **B‑mode** nibble‑LUT shuffle path implemented behind perf switch.
 
-## D. GF(256) Mul Table
-- [x] Build a **64 KiB** `s_gfMul` table from `OctLog`/`OctExp` once (static or per-instance) in `Initialize`.
-- [x] Ensure it is visible to both encoder and decoder paths without per-op allocations.
+## D. Conformance & Correctness
+- [ ] Unit tests for tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction pass.
+- [ ] Property test: encode → decode == original bytes (trimmed to `F`) for representative `F` and `T`.
+- [ ] Systematic flag test: first `K` ESIs map to **source** symbols.
+- [ ] Decoder states validated: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed`.
 
-## E. Conformance & Correctness
-- [x] Unit tests for tuple generator, degree sampling, `TranslateEncodingSymbolId`, LDPC/HDPC construction.
-- [x] Header parse/build tests: version/flags/objectId/otiId/sequence/FPI/inline OTI.
-- [ ] Property tests: encode → shuffle/loss → decode; assert equality to original bytes (trimmed to `F`).
-- [ ] Systematic flag test: first `K` ESIs produce source symbols.
-- [ ] Decoder states: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed` validated.
+## E. **Runner (RaptorQ.Runner)** — Required Features
+- [ ] CLI: `--mode A|B`, `--packet-size 1280` (default), `--sizes 64k,128k,256k,512k,1024k`, `--runs`, `--warmup`, `--csv`.
+- [ ] Uses `IFountain` pool; no allocations inside DUT after `Initialize`.
+- [ ] **Encoding throughput** reported separately for **Systematic** (first `K`) and **Repair** (subsequent ESIs).  
+- [ ] **Decoding throughput** reported separately for **SystematicIngest** and **RepairIngest**; **Solve** time broken out.  
+- [ ] Throughput reported in **Payload Mbps** (primary) and optionally **Packet Mbps**.
+- [ ] Verifies **decoded bytes equal original** for each size/mode; failure aborts run.
+- [ ] Warm‑up iterations excluded; medians over `--runs` printed; CSV artifact written if requested.
+- [ ] Optional GC no‑GC region during timed loops; CPU pinning supported.
 
 ## F. Performance & A/B
-- [ ] Microbench kernels for XOR, MulAdd, solver, TryDecode.
-- [ ] A/B harness: **B ≥ A** on median for core kernels and end‑to‑end.
-- [ ] Allocation trace: zero allocations after `Initialize` (attach trace).
+- [ ] Baseline **A** numbers captured; **B** meets or beats **A** on key kernels and end‑to‑end medians.
+- [ ] Allocation trace proves zero allocations after `Initialize` in encode/decode.
+- [ ] Disasm review shows expected vector lowering for 512/256/128/64.
 
 ## G. Robustness
-- [ ] Fuzz malformed headers & random payload sizes.
-- [ ] Dedup set sizing (≥ 2×K′) verified; no infinite loops in probing.
+- [ ] Fuzz malformed headers & random payload sizes; decoder does not crash; returns correct `DecodeAccept` codes.
+- [ ] Dedup set sized ≥ 2×K′; no infinite loops in probing.
 - [ ] Max object sizing respected; `Initialize` throws on invalid params only.
 
 ## H. Documentation
-- [ ] Update README (usage + guarantees).
-- [ ] Include this checklist and `AGENTS.md`/`IMPLEMENTATION_PLAN.md` at repo root.
+- [ ] `README` updated with usage and guarantees.
+- [ ] This checklist and `AGENTS.md` / `IMPLEMENTATION_PLAN.md` included at repo root.
 
+---
+
+## Notes on Throughput Calculation
+
+- **Payload Mbps** = `(payloadBytes / seconds) * 8 / 1_000_000`.  
+- **Packet Mbps**  = `((payloadBytes + headerBytesPerPacket * packetCount) / seconds) * 8 / 1_000_000`.  
+- Report medians over `--runs`. Warm‑ups (`--warmup`) are not included in statistics.

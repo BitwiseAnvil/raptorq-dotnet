@@ -1,13 +1,14 @@
 # AGENTS.md
 
-> **Project**: RaptorQ-CSharp (RFC 6330 + Errata, single-file engine `RaptorQ_Version1.cs`)  
-> **Non‑negotiables**:  
+> **Project**: RaptorQ-CSharp (RFC 6330 + Errata; single-file engine `RaptorQ_Version1.cs`)  
+> **Non‑negotiables** *(must hold at all times)*  
 > • **Do not modify** `PublicAPI.cs`.  
-> • Code must conform **100% to 'Rfc6330 with errata 5548.txt'** at all times.  
+> • Code must conform **100% to** 'Rfc6330 with errata 5548.txt'.  
 > • Encoder/Decoder internals are **lock‑less** and **allocation‑free after `Initialize`**.  
-> • The **Public API** (`IFountain` via `RaptorQ_Version1`) manages an **object pool** of `IFountainEncoder` and `IFountainDecoder`. The pool **may grow**.  
-> • `RaptorQ_Version1.cs` remains a **single file** implementation used for **A/B performance testing**.  
-> • Hot paths are **deeply optimized**, do **no extra work**, and use **System.Runtime.Intrinsics** with a **Vector512-first** strategy (no reliance on `IsSupported` checks).
+> • The **Public API** (`IFountain` via `RaptorQ_Version1`) manages a growable **object pool** of `IFountainEncoder` and `IFountainDecoder`.  
+> • `RaptorQ_Version1.cs` remains a **single file** and is the subject of **A/B perf testing**.  
+> • Hot paths are **deeply optimized**, do **no extra work**, and use **System.Runtime.Intrinsics** with a **Vector512‑first** strategy.  
+> • **Do not rely on** `Vector512<T>.IsSupported` or `Avx512F.IsSupported` — treat them as false and still emit 512→256→128→64→32→16→8 fallbacks; the JIT lowers appropriately.
 
 ---
 
@@ -16,135 +17,138 @@
 ### 1) Program Lead (PL)
 **Goal**: Own delivery and guard the non‑negotiables.  
 **Inputs**: Project goals, constraints, schedules.  
-**Outputs**: Cut scopes, merges, release notes, sign-offs.  
-**Gates**: Refuse any change that touches `PublicAPI.cs` or breaks allocation/lock‑less guarantees.
+**Outputs**: Scoping, merges, release notes, sign‑offs.  
+**Gate**: Reject any change that touches `PublicAPI.cs` or breaks allocation/lock‑less guarantees.
 
 ---
 
 ### 2) RFC Conformance Agent (RCA)
 **Goal**: Ensure exact RFC 6330 semantics (with Errata) across encode/decode.  
-**Inputs**: `Rfc6330Tables.cs`, code paths in `RaptorQ_Version1.cs`, future test vectors.  
+**Inputs**: `Rfc6330Tables.cs`, `RaptorQ_Version1.cs`, future test vectors.  
 **Duties**:
 - Verify **tuple generator** parameters `(J,S,H,W,K',P,P1,B,U)` are derived strictly from tables.
-- Validate **Degree distribution** (`DegreeCumulative`) sampling and constraints.
-- Validate **LDPC** / **HDPC** / **encoding rows** construction (ordering and counts).
-- Validate **FEC Payload ID** layout `(SBN:8, ESI:24)` and header fields.
-- Ensure **OTI** (in‑band/out‑of‑band) is handled per RFC; **Z=1** profile conformance until multi‑block is added.
-- Confirm **systematic** emission policy matches descriptor flag semantics.
-- Cross‑check **CRC32C** for OTI fingerprint.
-**Outputs**: Conformance checklist, failing test triage with minimal diffs.  
+- Validate **degree distribution** (`DegreeCumulative`) sampling and constraints.
+- Validate **LDPC/HDPC/encoding rows** construction (ordering & counts) per spec.
+- Validate **FEC Payload ID** `(SBN:8, ESI:24)` layout and OTI handling (in‑band/out‑of‑band).
+- Confirm **systematic** emission policy and ESI translation.
+- CRC32C OTI fingerprint checks.  
 **Gate**: “Conformance green” required for merges.
 
 ---
 
 ### 3) Pooling & Public API Agent (PPA)
-**Goal**: Implement `IFountain` pooling **without touching `PublicAPI.cs`**.  
-**Inputs**: `RaptorQ_Version1 : IFountain`, requirements on growth and thread‑safety.  
+**Goal**: Implement/maintain `IFountain` pooling **without changing `PublicAPI.cs`**.  
 **Duties**:
-- Implement **lock‑free** (Interlocked‑based) pool for encoders/decoders (growable).
-- **No per‑op allocations** beyond permitted pool growth.
-- Ensure `Rent*` calls **Initialize(...)** with supplied `maxObjectBytes` and options before returning.
-- `Return*` must scrub externally visible state (`Reset` for decoder) and requeue instance.
-**Outputs**: `RentEncoder/ReturnEncoder/RentDecoder/ReturnDecoder` implementations, docs.  
-**Gate**: Pool **load test** (multi‑thread rent/return, no data races, no leaks).
+- Lock‑free pool (`ConcurrentQueue` or custom) for enc/dec; **pool may grow**.
+- Only `Initialize(...)` of enc/dec may allocate; hot paths never allocate.
+- `Rent*` initializes before returning; `Return*` scrubs and re‑queues.  
+**Gate**: Multi‑thread soak test: rent/return under contention shows no races/leaks.
 
 ---
 
 ### 4) Zero‑Alloc & Lock‑less Agent (ZLA)
-**Goal**: Prove no managed allocations are performed in hot paths after `Initialize`.  
-**Inputs**: IL traces, ETW/gc events, disasm.  
+**Goal**: Prove no managed allocations after `Initialize` in hot paths.  
 **Duties**:
-- Audit encoder/decoder methods (`BeginObject`, `TryWriteNextPacket`, `Ingest`, `TryDecode`, solver paths).
-- Replace any lingering `new`/LINQ/boxing with stackalloc or preallocated spans.
-- Enforce **no locking primitives** in encode/decode paths.
-**Outputs**: Allocation report per operation; CI guard (fails PR on regressions).  
-**Gate**: Zero allocs after `Initialize` in perf tests.
+- Audit IL & ETW/GC events; eliminate `new[]`, LINQ, boxing; use `stackalloc`/preallocated spans.
+- No `lock`/`Monitor` in encode/decode.  
+**Gate**: CI fails on any post‑`Initialize` allocation.
 
 ---
 
 ### 5) Vectorization & Intrinsics Agent (VIA)
-**Goal**: Ship **portable** SIMD with **Vector512‑first** strategy.  
-**Inputs**: Hot paths (`SymbolXor`, `MultiplyAdd`, `SymbolMultiply`, RHS/row ops, memclr/copy).  
+**Goal**: Portable SIMD with **Vector512‑first** walkdown.  
 **Duties**:
-- Implement helpers that iterate **512→256→128→64→32→16→8→4→2→1** bytes without checking `IsSupported`.  
-  The JIT will lower to best ISA; this honors the user’s environment where `Vector512<T>.IsSupported` is `false` yet **Vector512** performs best.
-- Add optional nibble‑LUT route for `GF(256)` **multiply-by-constant** using shuffle intrinsics where available; keep a **portable default** that is still branchless and fast.
-- Ensure XOR and copy paths are **streaming**, aligned where possible, and avoid redundant bounds checks via `Unsafe`.
-- There must be a way to globaly disable SIMD and fall back for testing purposes.
-**Outputs**: `Simd.Xor`, `Simd.MulAdd`, `Simd.Clear/Copy` primitives. Microbench data.  
-**Gate**: Perf A/B: SIMD path must meet or beat baseline.
-
+- Implement `Simd.Xor/Copy/Clear/MulAdd/MulInPlace` using 512→256→128→64→32→16→8→4→2→1 progression **without** `IsSupported` checks.
+- Keep GF(256) multiply fast with a **64 KiB** table built at `Initialize`/static init.
+- Optional B‑variant: nibble‑LUT shuffle path for multiply‑by‑constant.  
+**Gate**: B must meet or beat A in median perf; both produce identical results.
 
 ---
 
 ### 6) Matrix Solver Agent (MSA)
 **Goal**: Optimize `SolveLinearSystem` over GF(256).  
-**Inputs**: Current elimination routine, row/column ops, RFC structure.  
 **Duties**:
-- Keep pivot heuristic (min weight; prefer non‑HDPC when tied) **exact**.
-- Vectorize: (a) **count non‑zeros** per row using SIMD comparisons; (b) **MultiplyAdd** with SIMD; (c) XOR fast‑paths when factor==1.
-- Maintain **Stable column permutation**; ensure `rightHandSide` shuffles are streaming.
-**Outputs**: Faster solver, correctness proofs & unit tests.  
-**Gate**: Same outputs as baseline for randomized seeds and RFC vectors.
+- Pivot heuristic: min weight; prefer non‑HDPC on ties.
+- Vectorize row ops and RHS updates; fast‑path factor==1 (XOR).  
+**Gate**: Bit‑for‑bit identical outputs vs baseline/tests.
 
 ---
 
 ### 7) Decoder Robustness Agent (DRA)
-**Goal**: Packet ingest that is order‑agnostic, dedups by **ESI** (24‑bit), and handles OTI correctly.  
-**Inputs**: `FountainDecoderV1.Ingest`, dedup set, `BeginObject`.  
+**Goal**: Ingest & dedup correctness.  
 **Duties**:
-- Keep **open‑addressing** set lock‑free; verify growth choices vs. `K'`.
-- Validate header parse strictness and error codes (`DecodeAccept`).  
-**Outputs**: Fuzz harness for malformed headers/payloads.  
-**Gate**: Zero crashes; correct `DecodeAccept` transitions.
+- Order‑agnostic ingest; dedup by 24‑bit ESI; open‑addressing set sized ≥ 2×K′.
+- Strict header parse; `DecodeAccept` transitions validated; fuzz malformed inputs.  
+**Gate**: Zero crashes; correct outcomes under fuzz.
 
 ---
 
 ### 8) Test & Vectors Agent (TVA)
-**Goal**: Reproducible verification with known good vectors and fuzzing.  
-**Inputs**: Reference vectors (when available), randomized object data.  
+**Goal**: Reproducible verification.  
 **Duties**:
-- Add **property tests**: encode→shuffle+loss→decode==input.
-- Add **deterministic schedule** tests; verify **systematic** first symbols.  
-**Outputs**: `RaptorQ.Tests` project (no allocations in DUT paths).  
-**Gate**: Tests green on CI Linux/Windows/macOS; .NET 8/9.
+- Property tests: encode → shuffle/loss → decode == input.
+- Deterministic schedule tests; systematic sequencing; header layout tests.  
+**Gate**: Tests green on CI.
 
 ---
 
 ### 9) CI/CD Agent (CIA)
 **Goal**: Guardrails.  
 **Duties**:
-- CI job to **fail on allocations** after `Initialize` using EventPipe.  
-- Disasm diff for hot methods to detect de‑vectorization.  
-- Benchmarks w/ CPU pinning; upload CSV artifacts for A/B.  
-**Gate**: PR cannot merge if allocation alarm triggers or regressions >N% on median.
+- CI job fails on any post‑`Initialize` allocation (EventPipe).
+- Disasm diff to detect de‑vectorization.
+- Benchmarks with CPU pinning; CSV artifacts for A/B.  
+**Gate**: No regressions >N% on medians.
 
 ---
 
 ### 10) A/B Performance Agent (ABA)
-**Goal**: Standing up fast switches to compare approaches.  
-**Inputs**: Build constants or runtime flags.  
+**Goal**: Define & operate A/B switches.  
 **Duties**:
-- Define `PERF_MODE` enum; route hot helpers through mode.  
-- Keep **RaptorQ_Version1.cs** single‑file; isolate variations via partial regions.  
-**Gate**: “B” must be revertible cleanly; both modes conform.
+- `enum PerfMode { A_Baseline, B_Optimized }` in `RaptorQ_Version1` (single file).
+- Route hot helpers through perf mode (no public API changes).  
+**Gate**: Both modes conform; “B” is revertible & isolated.
+
+---
+
+### 11) **Runner & Telemetry Agent (RTA)** ★
+**Goal**: Deliver **`RaptorQ.Runner` console** that measures throughput at **PacketSize = 1280 bytes** across message sizes **64 KiB, 128 KiB, 256 KiB, 512 KiB, 1024 KiB** with **A/B** perf testing.  
+**Must**:
+- Print **separate throughput (Mbps)** for **Encoding vs Decoding** and **Systematic vs Repair** symbols.  
+- Validate **decoded == original** (byte‑wise) for every run.  
+- Show both **Payload Mbps** (symbol bytes only) and optional **Packet Mbps** (header+payload).  
+- Support toggles: `--mode A|B`, `--sizes 64k,128k,...`, `--packet-size 1280` (default), `--runs 5`, `--warmup 1`, `--csv out.csv`.  
+- Use `IFountain` pool; **no allocations** in DUT after `Initialize`.  
+- Timing: use `Stopwatch.GetTimestamp()`; warm‑up; pin thread; disable GC via `GC.TryStartNoGCRegion` during timed sections.  
+- Output: table with columns: `Mode, SizeKiB, SymbolSize, Phase, Packets, Bytes, Payload_Mbps, Packet_Mbps, Median_ns_per_packet`.  
+- Phases: `Encode.Systematic`, `Encode.Repair`, `Decode.SystematicIngest`, `Decode.RepairIngest`, `Decode.Solve`.
+
+**A/B Experiment design**:
+- **A** = current portable table‑mul path.  
+- **B** = enhanced SIMD walkdown and/or nibble‑LUT shuffle (when wired).  
+- Switch via CLI `--mode`, env `RAPTORQ_PERF_MODE=A|B`, or compile‑time symbol (Runner prefers runtime).  
+- Each data point = median of N runs; one cold start + W warm‑ups excluded.
+
+**Correctness gate**:
+- After feed, call `decoder.IsComplete` then compare `decoder.GetObjectSpan()` against original (trim to `F`).  
+- If mismatch, print failure and exit non‑zero.
 
 ---
 
 ## Interfaces among Agents
 
-- RCA ↔ MSA/VIA: RCA signs off algorithmic equivalence before VIA puts SIMD on it.  
-- PPA ↔ ZLA: PPA pool growth is allowed; ZLA ensures **no** allocations in encoder/decoder **after** `Initialize`.  
-- TVA ↔ All: TVA owns the red/green signal for merges.
+- RCA ↔ MSA/VIA: algorithmic equivalence sign‑off precedes SIMD rollout.  
+- PPA ↔ ZLA: pool growth allowed; **no** allocations after `Initialize` in hot paths.  
+- RTA ↔ ABA/CIA: Runner emits CSV; CI consumes & trends A/B.
 
 ---
 
-## Acceptance Gates (must all be green)
+## Acceptance Gates (all must be green)
 
-1. **Conformance** (RCA).  
-2. **Zero allocations after `Initialize`** in encode/decode (ZLA).  
-3. **Lock‑less** encode/decode (ZLA + code review).  
-4. **Pool correctness** under concurrency (PPA).  
-5. **A/B perf**: B ≥ A on median (VIA/ABA).  
-6. **Full test suite** passing across OS/architectures (TVA/CIA).
-
+1. Conformance (RCA).  
+2. Zero allocations after `Initialize` (ZLA).  
+3. Lock‑less encode/decode (ZLA + code review).  
+4. Pool correctness under concurrency (PPA).  
+5. Runner prints required **A/B** throughput breakdowns; decode==encode source (RTA).  
+6. B ≥ A on median for at least one hot path without regressions elsewhere (ABA).  
+7. Full test suite passes.
