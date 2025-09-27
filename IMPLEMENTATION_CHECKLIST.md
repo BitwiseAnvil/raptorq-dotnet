@@ -16,7 +16,7 @@
 - [x] Multi‑thread soak test: rent/return under contention shows no data races or leaks.
 
 ## C. SIMD & Hot Paths
-- [x] Introduce `Simd` helpers with **Vector5122561286432168421** walkdown and **no** `IsSupported` checks.
+- [x] Introduce `Simd` helpers with **Vector512->256->128->64->32->16->8->4->2->1** walkdown and **no** `IsSupported` checks.
 - [x] Replace `SymbolXor` with `Simd.Xor`.
 - [x] Replace `MultiplyAdd` with `Simd.MulAddByConst` (fast-path 0/1).
 - [x] Replace `SymbolMultiply` with `Simd.MulInPlace` (fast-path 0/1).
