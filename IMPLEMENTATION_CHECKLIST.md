@@ -16,16 +16,16 @@
 - [x] Multi‑thread soak test: rent/return under contention shows no data races or leaks.
 
 ## C. SIMD & Hot Paths
-- [ ] Introduce `Simd` helpers with **Vector512→256→128→64→32→16→8→4→2→1** walkdown and **no** `IsSupported` checks.
-- [ ] Replace `SymbolXor` with `Simd.Xor`.
-- [ ] Replace `MultiplyAdd` with `Simd.MulAddByConst` (fast‑path 0/1).
-- [ ] Replace `SymbolMultiply` with `Simd.MulInPlace` (fast‑path 0/1).
-- [ ] Use `Simd.Xor/Copy/Clear` in solver row/column swaps and RHS updates.
+- [x] Introduce `Simd` helpers with **Vector5122561286432168421** walkdown and **no** `IsSupported` checks.
+- [x] Replace `SymbolXor` with `Simd.Xor`.
+- [x] Replace `MultiplyAdd` with `Simd.MulAddByConst` (fast-path 0/1).
+- [x] Replace `SymbolMultiply` with `Simd.MulInPlace` (fast-path 0/1).
+- [x] Use `Simd.Xor/Copy/Clear` in solver row/column swaps and RHS updates.
 - [ ] (Optional B‑mode) Implement nibble‑LUT shuffle path for multiply‑by‑constant.
 
 ## D. GF(256) Mul Table
-- [ ] Build a **64 KiB** `s_gfMul` table from `OctLog`/`OctExp` once (static or per‑instance) in `Initialize`.
-- [ ] Ensure it is visible to both encoder and decoder paths without per‑op allocations.
+- [x] Build a **64 KiB** `s_gfMul` table from `OctLog`/`OctExp` once (static or per-instance) in `Initialize`.
+- [x] Ensure it is visible to both encoder and decoder paths without per-op allocations.
 
 ## E. Conformance & Correctness
 - [ ] Unit tests for tuple generator, degree sampling, `TranslateEncodingSymbolId`, LDPC/HDPC construction.
@@ -47,3 +47,4 @@
 ## H. Documentation
 - [ ] Update README (usage + guarantees).
 - [ ] Include this checklist and `AGENTS.md`/`IMPLEMENTATION_PLAN.md` at repo root.
+

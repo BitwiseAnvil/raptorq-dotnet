@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Threading;
 
 namespace RaptorQ;
 
@@ -9,6 +11,48 @@ public partial class RaptorQ_Version1 : IFountain
 {
     private readonly ConcurrentQueue<FountainEncoderV1> _encoderPool = new();
     private readonly ConcurrentQueue<FountainDecoderV1> _decoderPool = new();
+    private static byte[]? s_galoisMultiplyTable;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static byte[] GetGaloisMultiplyTable()
+    {
+        return Volatile.Read(ref s_galoisMultiplyTable) ?? EnsureGaloisFieldMultiplyTable();
+    }
+
+    private static byte[] EnsureGaloisFieldMultiplyTable()
+    {
+        var existing = Volatile.Read(ref s_galoisMultiplyTable);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        byte[] created = CreateGaloisFieldMultiplyTable();
+        byte[]? prior = Interlocked.CompareExchange(ref s_galoisMultiplyTable, created, null);
+        return prior ?? created;
+    }
+
+    private static byte[] CreateGaloisFieldMultiplyTable()
+    {
+        byte[] table = new byte[256 * 256];
+        for (int left = 1; left < 256; left += 1)
+        {
+            int leftIndex = left << 8;
+            int leftLog = Rfc6330Tables.OctLog[left];
+            for (int right = 1; right < 256; right += 1)
+            {
+                int logSum = leftLog + Rfc6330Tables.OctLog[right];
+                if (logSum >= GaloisField256GeneratorOrder)
+                {
+                    logSum -= GaloisField256GeneratorOrder;
+                }
+
+                table[leftIndex | right] = Rfc6330Tables.OctExp[logSum];
+            }
+        }
+
+        return table;
+    }
 
     public IFountainEncoder RentEncoder(int maxObjectBytes, in FountainEncoderOptions options)
     {
@@ -62,6 +106,10 @@ public partial class RaptorQ_Version1 : IFountain
         concrete.Reset();
         _decoderPool.Enqueue(concrete);
     }
+
+    public static void SetSimdEnabled(bool enabled) => Simd.SetEnabled(enabled);
+
+    public static bool IsSimdEnabled => Simd.IsEnabled;
     // =========================
     // Fountain Encoder (V1)
     // =========================
@@ -111,6 +159,8 @@ public partial class RaptorQ_Version1 : IFountain
             _T = _packetSize - _headerBytes;
             if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
 
+            EnsureGaloisFieldMultiplyTable();
+
             // Worst-case K for given max F with constant T
             int K_max = checked((maxObjectBytes + _T - 1) / _T);
             if (K_max < 2) K_max = 2; // enforce min supported
@@ -142,8 +192,8 @@ public partial class RaptorQ_Version1 : IFountain
 
             // Stage source symbols K*T (zero-padded tail)
             var src = new Span<byte>(_sourceStaging, 0, _K * _T);
-            src.Clear();
-            objectBytes.CopyTo(src);
+            Simd.Clear(src);
+            Simd.Copy(src, objectBytes);
 
             // Compute intermediate symbols once
             var matrix = new Span<byte>(_matrix, 0, _L * _L);
@@ -232,7 +282,7 @@ public partial class RaptorQ_Version1 : IFountain
                 if (includeOti)
                 {
                     // Minimal OTI: F(4), T(2), Z(1), Al(1) (8 bytes). Rest zero.
-                    otiSeg.Clear();
+                    Simd.Clear(otiSeg);
                     WriteBE32(otiSeg, _desc.ObjectLength);
                     WriteBE16(otiSeg.Slice(4), _desc.SymbolSize);
                     otiSeg[6] = _desc.SourceBlocks;
@@ -241,7 +291,7 @@ public partial class RaptorQ_Version1 : IFountain
                 else
                 {
                     // Keep zeros to maintain constant T
-                    otiSeg.Clear();
+                    Simd.Clear(otiSeg);
                 }
                 idx += layout.OtiInlineBytes;
             }
@@ -317,6 +367,8 @@ public partial class RaptorQ_Version1 : IFountain
             if (_headerBytes < 2 + 4) throw new ArgumentException("Header too small; must include Version/Flags and FEC Payload ID.");
             _T = _packetSize - _headerBytes;
             if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
+
+            EnsureGaloisFieldMultiplyTable();
 
             // Worst-case K for given max F
             int K_max = checked((maxObjectBytes + _T - 1) / _T);
@@ -436,7 +488,7 @@ public partial class RaptorQ_Version1 : IFountain
             {
                 // Copy payload into contiguous buffer
                 var dstSym = new Span<byte>(_recvSymbols, _recvCount * _T, _T);
-                packet.Slice(_headerBytes, _T).CopyTo(dstSym);
+                Simd.Copy(dstSym, packet.Slice(_headerBytes, _T));
                 _recvIds[_recvCount] = TranslateEncodingSymbolId(in _ps, esi);
                 _recvCount++;
             }
@@ -471,7 +523,7 @@ public partial class RaptorQ_Version1 : IFountain
         {
             if (!_complete) return 0;
             int n = Math.Min(destination.Length, _decodedLength);
-            new ReadOnlySpan<byte>(_decodedObject, 0, n).CopyTo(destination);
+            Simd.Copy(destination, new ReadOnlySpan<byte>(_decodedObject, 0, n));
             return n;
         }
 
@@ -497,7 +549,7 @@ public partial class RaptorQ_Version1 : IFountain
             int L = _L;
             int rowStride = L;
             var matrix = new Span<byte>(_matrix, 0, L * L);
-            matrix.Clear();
+            Simd.Clear(matrix);
 
             // Build matrix: LDPC rows, HDPC rows, then encoding rows for the selected internal IDs
             PopulateLdpcRows(matrix, in _ps);
@@ -511,9 +563,9 @@ public partial class RaptorQ_Version1 : IFountain
 
             // Build RHS: zeros for prefix, then received symbols in same order
             var rhs = new Span<byte>(_rhs, 0, L * _T);
-            rhs.Slice(0, rowBase * _T).Clear();
+            Simd.Clear(rhs.Slice(0, rowBase * _T));
             var yDst = rhs.Slice(rowBase * _T, _KPrime * _T);
-            new ReadOnlySpan<byte>(_recvSymbols, 0, _KPrime * _T).CopyTo(yDst);
+            Simd.Copy(yDst, new ReadOnlySpan<byte>(_recvSymbols, 0, _KPrime * _T));
 
             var interm = new Span<byte>(_intermediate, 0, L * _T);
             var ws = new Span<int>(_workspace, 0, L * 2);
@@ -788,7 +840,7 @@ public partial class RaptorQ_Version1 : IFountain
         }
 
         ReadOnlySpan<byte> current = GetSymbolSpan(intermediateSymbols, b, symbolSize);
-        current.CopyTo(destination);
+        Simd.Copy(destination, current);
 
         int degree = tuple.Degree;
         int a = tuple.A;
@@ -860,18 +912,13 @@ public partial class RaptorQ_Version1 : IFountain
 
     internal static byte GaloisField256Multiply(byte left, byte right)
     {
-        if (left == 0 || right == 0)
+        if ((left | right) == 0)
         {
             return 0;
         }
 
-        int logSum = Rfc6330Tables.OctLog[left] + Rfc6330Tables.OctLog[right];
-        if (logSum >= GaloisField256GeneratorOrder)
-        {
-            logSum -= GaloisField256GeneratorOrder;
-        }
-
-        return Rfc6330Tables.OctExp[logSum];
+        byte[] table = GetGaloisMultiplyTable();
+        return table[(left << 8) | right];
     }
 
     internal static byte GaloisField256Divide(byte numerator, byte denominator)
@@ -919,8 +966,8 @@ public partial class RaptorQ_Version1 : IFountain
             throw new ArgumentOutOfRangeException(nameof(destination), destination.Length, "Destination span length must equal K\' * T.");
         }
 
-        sourceSymbols.CopyTo(destination);
-        destination.Slice(sourceSymbols.Length).Clear();
+        Simd.Copy(destination, sourceSymbols);
+        Simd.Clear(destination.Slice(sourceSymbols.Length));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -945,8 +992,8 @@ public partial class RaptorQ_Version1 : IFountain
 
         int prefixSymbols = parameters.S + parameters.H;
         int prefixBytes = prefixSymbols * symbolSize;
-        destination.Slice(0, prefixBytes).Clear();
-        extendedSourceBlock.CopyTo(destination.Slice(prefixBytes));
+        Simd.Clear(destination.Slice(0, prefixBytes));
+        Simd.Copy(destination.Slice(prefixBytes), extendedSourceBlock);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -1035,7 +1082,7 @@ public partial class RaptorQ_Version1 : IFountain
         Span<byte> mtColumn = stackalloc byte[h];
 
         FillMtColumn(lastColumnIndex, mtColumn, in parameters);
-        mtColumn.CopyTo(accumulator);
+        Simd.Copy(accumulator, mtColumn);
         WriteHdpcColumn(matrix, rowStride, rowBase, lastColumnIndex, accumulator);
 
         for (int column = lastColumnIndex - 1; column >= 0; column -= 1)
@@ -1258,7 +1305,7 @@ public partial class RaptorQ_Version1 : IFountain
         {
             int columnIndex = columnPermutation[row];
             ReadOnlySpan<byte> solvedSymbol = rightHandSide.Slice(row * symbolSize, symbolSize);
-            solvedSymbol.CopyTo(destination.Slice(columnIndex * symbolSize, symbolSize));
+            Simd.Copy(destination.Slice(columnIndex * symbolSize, symbolSize), solvedSymbol);
         }
     }
 
@@ -1368,14 +1415,12 @@ public partial class RaptorQ_Version1 : IFountain
             return;
         }
 
-        int leftOffset = leftRow * rowStride;
-        int rightOffset = rightRow * rowStride;
-        for (int column = 0; column < rowStride; column += 1)
-        {
-            byte leftValue = matrix[leftOffset + column];
-            matrix[leftOffset + column] = matrix[rightOffset + column];
-            matrix[rightOffset + column] = leftValue;
-        }
+        Span<byte> left = matrix.Slice(leftRow * rowStride, rowStride);
+        Span<byte> right = matrix.Slice(rightRow * rowStride, rowStride);
+
+        Simd.Xor(left, right);
+        Simd.Xor(right, left);
+        Simd.Xor(left, right);
     }
 
     internal static void SwapRightHandSideRows(Span<byte> rightHandSide, int symbolSize, int leftRow, int rightRow)
@@ -1385,17 +1430,14 @@ public partial class RaptorQ_Version1 : IFountain
             return;
         }
 
-        int leftOffset = leftRow * symbolSize;
-        int rightOffset = rightRow * symbolSize;
-        for (int index = 0; index < symbolSize; index += 1)
-        {
-            byte leftValue = rightHandSide[leftOffset + index];
-            rightHandSide[leftOffset + index] = rightHandSide[rightOffset + index];
-            rightHandSide[rightOffset + index] = leftValue;
-        }
+        Span<byte> left = rightHandSide.Slice(leftRow * symbolSize, symbolSize);
+        Span<byte> right = rightHandSide.Slice(rightRow * symbolSize, symbolSize);
+
+        Simd.Xor(left, right);
+        Simd.Xor(right, left);
+        Simd.Xor(left, right);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void BuildLinearSystem(ReadOnlySpan<byte> sourceSymbols, int symbolSize, in RaptorQParameterSet parameters, Span<byte> matrix, Span<byte> rightHandSide)
     {
         if (symbolSize <= 0)
@@ -1442,7 +1484,7 @@ public partial class RaptorQ_Version1 : IFountain
             throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L entries.");
         }
 
-        matrix.Slice(0, totalEntries).Clear();
+        Simd.Clear(matrix.Slice(0, totalEntries));
         PopulateLdpcRows(matrix, in parameters);
         PopulateHdpcRows(matrix, in parameters);
         PopulateEncodingRows(matrix, in parameters);
@@ -1466,23 +1508,17 @@ public partial class RaptorQ_Version1 : IFountain
 
     internal static void MultiplyColumnByAlpha(Span<byte> values)
     {
-        for (int index = 0; index < values.Length; index += 1)
-        {
-            values[index] = GaloisField256Multiply(values[index], IntermediateBuilderAlphaOctet);
-        }
+        Simd.MulInPlace(values, IntermediateBuilderAlphaOctet);
     }
 
     internal static void AddColumn(Span<byte> destination, ReadOnlySpan<byte> source)
     {
-        for (int index = 0; index < destination.Length; index += 1)
-        {
-            destination[index] = (byte)(destination[index] ^ source[index]);
-        }
+        Simd.Xor(destination, source);
     }
 
     internal static void FillMtColumn(int columnIndex, Span<byte> destination, in RaptorQParameterSet parameters)
     {
-        destination.Clear();
+        Simd.Clear(destination);
 
         int h = parameters.H;
         if (h == 0)
@@ -1845,93 +1881,350 @@ public partial class RaptorQ_Version1 : IFountain
         return mixed % modulus;
     }
 
+    private static class Simd
+    {
+        private static int s_enabled = 1;
+
+        internal static bool IsEnabled => Volatile.Read(ref s_enabled) != 0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void SetEnabled(bool enabled) => Volatile.Write(ref s_enabled, enabled ? 1 : 0);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        internal static void Xor(Span<byte> destination, ReadOnlySpan<byte> source)
+        {
+            if (destination.Length != source.Length)
+            {
+                throw new ArgumentException("Destination and source spans must have identical lengths.", nameof(source));
+            }
+
+            if (destination.IsEmpty)
+            {
+                return;
+            }
+
+            ref byte dstRef = ref MemoryMarshal.GetReference(destination);
+            ref byte srcRef = ref MemoryMarshal.GetReference(source);
+            int length = destination.Length;
+            int offset = 0;
+
+            if (IsEnabled)
+            {
+                for (; offset <= length - Vector512<byte>.Count; offset += Vector512<byte>.Count)
+                {
+                    var dstVec = Vector512.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var srcVec = Vector512.LoadUnsafe(ref srcRef, (nuint)offset);
+                    Vector512.StoreUnsafe(dstVec ^ srcVec, ref dstRef, (nuint)offset);
+                }
+
+                for (; offset <= length - Vector256<byte>.Count; offset += Vector256<byte>.Count)
+                {
+                    var dstVec = Vector256.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var srcVec = Vector256.LoadUnsafe(ref srcRef, (nuint)offset);
+                    Vector256.StoreUnsafe(dstVec ^ srcVec, ref dstRef, (nuint)offset);
+                }
+
+                for (; offset <= length - Vector128<byte>.Count; offset += Vector128<byte>.Count)
+                {
+                    var dstVec = Vector128.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var srcVec = Vector128.LoadUnsafe(ref srcRef, (nuint)offset);
+                    Vector128.StoreUnsafe(dstVec ^ srcVec, ref dstRef, (nuint)offset);
+                }
+
+                for (; offset <= length - Vector64<byte>.Count; offset += Vector64<byte>.Count)
+                {
+                    var dstVec = Vector64.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var srcVec = Vector64.LoadUnsafe(ref srcRef, (nuint)offset);
+                    Vector64.StoreUnsafe(dstVec ^ srcVec, ref dstRef, (nuint)offset);
+                }
+            }
+
+            for (; offset <= length - 4; offset += 4)
+            {
+                uint dstValue = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref dstRef, (nint)offset));
+                uint srcValue = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, (nint)offset));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, (nint)offset), dstValue ^ srcValue);
+            }
+
+            if (offset <= length - 2)
+            {
+                ushort dstValue = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref dstRef, (nint)offset));
+                ushort srcValue = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref srcRef, (nint)offset));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, (nint)offset), (ushort)(dstValue ^ srcValue));
+                offset += 2;
+            }
+
+            for (; offset < length; offset += 1)
+            {
+                Unsafe.Add(ref dstRef, (nint)offset) ^= Unsafe.Add(ref srcRef, (nint)offset);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        internal static void Copy(Span<byte> destination, ReadOnlySpan<byte> source)
+        {
+            if (destination.Length != source.Length)
+            {
+                throw new ArgumentException("Destination and source spans must have identical lengths.", nameof(source));
+            }
+
+            if (destination.IsEmpty)
+            {
+                return;
+            }
+
+            ref byte dstRef = ref MemoryMarshal.GetReference(destination);
+            ref byte srcRef = ref MemoryMarshal.GetReference(source);
+            int length = destination.Length;
+            int offset = 0;
+
+            if (IsEnabled)
+            {
+                for (; offset <= length - Vector512<byte>.Count; offset += Vector512<byte>.Count)
+                {
+                    var srcVec = Vector512.LoadUnsafe(ref srcRef, (nuint)offset);
+                    Vector512.StoreUnsafe(srcVec, ref dstRef, (nuint)offset);
+                }
+
+                for (; offset <= length - Vector256<byte>.Count; offset += Vector256<byte>.Count)
+                {
+                    var srcVec = Vector256.LoadUnsafe(ref srcRef, (nuint)offset);
+                    Vector256.StoreUnsafe(srcVec, ref dstRef, (nuint)offset);
+                }
+
+                for (; offset <= length - Vector128<byte>.Count; offset += Vector128<byte>.Count)
+                {
+                    var srcVec = Vector128.LoadUnsafe(ref srcRef, (nuint)offset);
+                    Vector128.StoreUnsafe(srcVec, ref dstRef, (nuint)offset);
+                }
+
+                for (; offset <= length - Vector64<byte>.Count; offset += Vector64<byte>.Count)
+                {
+                    var srcVec = Vector64.LoadUnsafe(ref srcRef, (nuint)offset);
+                    Vector64.StoreUnsafe(srcVec, ref dstRef, (nuint)offset);
+                }
+            }
+
+            for (; offset <= length - 4; offset += 4)
+            {
+                uint value = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, (nint)offset));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, (nint)offset), value);
+            }
+
+            if (offset <= length - 2)
+            {
+                ushort value = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref srcRef, (nint)offset));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, (nint)offset), value);
+                offset += 2;
+            }
+
+            for (; offset < length; offset += 1)
+            {
+                Unsafe.Add(ref dstRef, (nint)offset) = Unsafe.Add(ref srcRef, (nint)offset);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        internal static void Clear(Span<byte> destination)
+        {
+            if (destination.IsEmpty)
+            {
+                return;
+            }
+
+            ref byte dstRef = ref MemoryMarshal.GetReference(destination);
+            int length = destination.Length;
+            int offset = 0;
+
+            if (IsEnabled)
+            {
+                var zero512 = Vector512<byte>.Zero;
+                for (; offset <= length - Vector512<byte>.Count; offset += Vector512<byte>.Count)
+                {
+                    Vector512.StoreUnsafe(zero512, ref dstRef, (nuint)offset);
+                }
+
+                var zero256 = Vector256<byte>.Zero;
+                for (; offset <= length - Vector256<byte>.Count; offset += Vector256<byte>.Count)
+                {
+                    Vector256.StoreUnsafe(zero256, ref dstRef, (nuint)offset);
+                }
+
+                var zero128 = Vector128<byte>.Zero;
+                for (; offset <= length - Vector128<byte>.Count; offset += Vector128<byte>.Count)
+                {
+                    Vector128.StoreUnsafe(zero128, ref dstRef, (nuint)offset);
+                }
+
+                var zero64 = Vector64<byte>.Zero;
+                for (; offset <= length - Vector64<byte>.Count; offset += Vector64<byte>.Count)
+                {
+                    Vector64.StoreUnsafe(zero64, ref dstRef, (nuint)offset);
+                }
+            }
+
+            for (; offset <= length - 4; offset += 4)
+            {
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, (nint)offset), 0u);
+            }
+
+            if (offset <= length - 2)
+            {
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, (nint)offset), (ushort)0);
+                offset += 2;
+            }
+
+            for (; offset < length; offset += 1)
+            {
+                Unsafe.Add(ref dstRef, (nint)offset) = 0;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        internal static void MulAddByConst(Span<byte> destination, ReadOnlySpan<byte> source, byte factor)
+        {
+            if (destination.Length != source.Length)
+            {
+                throw new ArgumentException("Destination and source spans must have identical lengths.", nameof(source));
+            }
+
+            if (factor == 0 || destination.IsEmpty)
+            {
+                return;
+            }
+
+            if (factor == 1)
+            {
+                Xor(destination, source);
+                return;
+            }
+
+            byte[] table = GetGaloisMultiplyTable();
+            ref byte rowRef = ref table[factor << 8];
+            ref byte dstRef = ref MemoryMarshal.GetReference(destination);
+            ref byte srcRef = ref MemoryMarshal.GetReference(source);
+            int length = destination.Length;
+            int offset = 0;
+
+            for (; offset <= length - 8; offset += 8)
+            {
+                byte s0 = Unsafe.Add(ref srcRef, (nint)(offset + 0));
+                Unsafe.Add(ref dstRef, (nint)(offset + 0)) ^= Unsafe.Add(ref rowRef, (int)s0);
+
+                byte s1 = Unsafe.Add(ref srcRef, (nint)(offset + 1));
+                Unsafe.Add(ref dstRef, (nint)(offset + 1)) ^= Unsafe.Add(ref rowRef, (int)s1);
+
+                byte s2 = Unsafe.Add(ref srcRef, (nint)(offset + 2));
+                Unsafe.Add(ref dstRef, (nint)(offset + 2)) ^= Unsafe.Add(ref rowRef, (int)s2);
+
+                byte s3 = Unsafe.Add(ref srcRef, (nint)(offset + 3));
+                Unsafe.Add(ref dstRef, (nint)(offset + 3)) ^= Unsafe.Add(ref rowRef, (int)s3);
+
+                byte s4 = Unsafe.Add(ref srcRef, (nint)(offset + 4));
+                Unsafe.Add(ref dstRef, (nint)(offset + 4)) ^= Unsafe.Add(ref rowRef, (int)s4);
+
+                byte s5 = Unsafe.Add(ref srcRef, (nint)(offset + 5));
+                Unsafe.Add(ref dstRef, (nint)(offset + 5)) ^= Unsafe.Add(ref rowRef, (int)s5);
+
+                byte s6 = Unsafe.Add(ref srcRef, (nint)(offset + 6));
+                Unsafe.Add(ref dstRef, (nint)(offset + 6)) ^= Unsafe.Add(ref rowRef, (int)s6);
+
+                byte s7 = Unsafe.Add(ref srcRef, (nint)(offset + 7));
+                Unsafe.Add(ref dstRef, (nint)(offset + 7)) ^= Unsafe.Add(ref rowRef, (int)s7);
+            }
+
+            for (; offset < length; offset += 1)
+            {
+                byte value = Unsafe.Add(ref srcRef, (nint)offset);
+                Unsafe.Add(ref dstRef, (nint)offset) ^= Unsafe.Add(ref rowRef, (int)value);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        internal static void MulInPlace(Span<byte> destination, byte factor)
+        {
+            if (destination.IsEmpty)
+            {
+                return;
+            }
+
+            if (factor == 0)
+            {
+                Clear(destination);
+                return;
+            }
+
+            if (factor == 1)
+            {
+                return;
+            }
+
+            byte[] table = GetGaloisMultiplyTable();
+            ref byte rowRef = ref table[factor << 8];
+            ref byte dstRef = ref MemoryMarshal.GetReference(destination);
+            int length = destination.Length;
+            int offset = 0;
+
+            for (; offset <= length - 8; offset += 8)
+            {
+                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)(offset + 0));
+                byte v0 = d0;
+                d0 = Unsafe.Add(ref rowRef, (int)v0);
+
+                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1));
+                byte v1 = d1;
+                d1 = Unsafe.Add(ref rowRef, (int)v1);
+
+                ref byte d2 = ref Unsafe.Add(ref dstRef, (nint)(offset + 2));
+                byte v2 = d2;
+                d2 = Unsafe.Add(ref rowRef, (int)v2);
+
+                ref byte d3 = ref Unsafe.Add(ref dstRef, (nint)(offset + 3));
+                byte v3 = d3;
+                d3 = Unsafe.Add(ref rowRef, (int)v3);
+
+                ref byte d4 = ref Unsafe.Add(ref dstRef, (nint)(offset + 4));
+                byte v4 = d4;
+                d4 = Unsafe.Add(ref rowRef, (int)v4);
+
+                ref byte d5 = ref Unsafe.Add(ref dstRef, (nint)(offset + 5));
+                byte v5 = d5;
+                d5 = Unsafe.Add(ref rowRef, (int)v5);
+
+                ref byte d6 = ref Unsafe.Add(ref dstRef, (nint)(offset + 6));
+                byte v6 = d6;
+                d6 = Unsafe.Add(ref rowRef, (int)v6);
+
+                ref byte d7 = ref Unsafe.Add(ref dstRef, (nint)(offset + 7));
+                byte v7 = d7;
+                d7 = Unsafe.Add(ref rowRef, (int)v7);
+            }
+
+            for (; offset < length; offset += 1)
+            {
+                ref byte target = ref Unsafe.Add(ref dstRef, (nint)offset);
+                byte value = target;
+                target = Unsafe.Add(ref rowRef, (int)value);
+            }
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void SymbolXor(Span<byte> destination, ReadOnlySpan<byte> source)
     {
-        if (destination.Length != source.Length)
-        {
-            throw new ArgumentException("Destination and source spans must have identical lengths.", nameof(source));
-        }
-
-        int length = destination.Length;
-        if (Vector.IsHardwareAccelerated)
-        {
-            int vectorWidth = Vector<byte>.Count;
-            int lastVectorIndex = length - (length % vectorWidth);
-            int index = 0;
-
-            while (index < lastVectorIndex)
-            {
-                Span<byte> destinationVectorSlice = destination.Slice(index, vectorWidth);
-                ReadOnlySpan<byte> sourceVectorSlice = source.Slice(index, vectorWidth);
-                Vector<byte> destinationVector = new Vector<byte>(destinationVectorSlice);
-                Vector<byte> sourceVector = new Vector<byte>(sourceVectorSlice);
-                Vector<byte> resultVector = Vector.Xor(destinationVector, sourceVector);
-                resultVector.CopyTo(destinationVectorSlice);
-                index += vectorWidth;
-            }
-
-            while (index < length)
-            {
-                destination[index] = (byte)(destination[index] ^ source[index]);
-                index += 1;
-            }
-
-            return;
-        }
-
-        for (int index = 0; index < length; index += 1)
-        {
-            destination[index] = (byte)(destination[index] ^ source[index]);
-        }
+        Simd.Xor(destination, source);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void SymbolMultiply(Span<byte> destination, byte factor)
     {
-        if (factor == 0)
-        {
-            destination.Clear();
-            return;
-        }
-
-        if (factor == 1)
-        {
-            return;
-        }
-
-        int length = destination.Length;
-        for (int index = 0; index < length; index += 1)
-        {
-            destination[index] = GaloisField256Multiply(destination[index], factor);
-        }
+        Simd.MulInPlace(destination, factor);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void MultiplyAdd(Span<byte> destination, ReadOnlySpan<byte> source, byte factor)
     {
-        if (destination.Length != source.Length)
-        {
-            throw new ArgumentException("Destination and source spans must have identical lengths.", nameof(source));
-        }
-
-        if (factor == 0)
-        {
-            return;
-        }
-
-        if (factor == 1)
-        {
-            SymbolXor(destination, source);
-            return;
-        }
-
-        int length = destination.Length;
-        for (int index = 0; index < length; index += 1)
-        {
-            byte product = GaloisField256Multiply(source[index], factor);
-            destination[index] = (byte)(destination[index] ^ product);
-        }
+        Simd.MulAddByConst(destination, source, factor);
     }
 
     internal readonly struct TupleData
