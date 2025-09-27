@@ -1,0 +1,1948 @@
+﻿using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+
+namespace RaptorQ;
+
+public partial class RaptorQ_Version1 : IFountain
+{
+    public IFountainEncoder RentEncoder(int maxObjectBytes, in FountainEncoderOptions options)
+    {
+        throw new NotImplementedException();
+    }
+
+    public void ReturnEncoder(IFountainEncoder encoder)
+    {
+        throw new NotImplementedException();
+    }
+
+    public IFountainDecoder RentDecoder(int maxObjectBytes, in FountainDecoderOptions options)
+    {
+        throw new NotImplementedException();
+    }
+
+    public void ReturnDecoder(IFountainDecoder decoder)
+    {
+        throw new NotImplementedException();
+    }
+
+    // =========================
+    // Fountain Encoder (V1)
+    // =========================
+
+    /// <summary>
+    /// Allocation-free after Initialize. Uses RFC 6330 core (RaptorQ_Version1) to produce symbols.
+    /// Z=1 (single source block) profile to keep symbol T constant and MTU-friendly.
+    /// </summary>
+    public class FountainEncoderV1 : IFountainEncoder
+    {
+        private FountainEncoderOptions _opt;
+        private int _packetSize;
+        private int _headerBytes;
+        private int _T; // symbol size
+        private bool _initialized;
+
+        // Preallocated work buffers sized for max F
+        private byte[] _matrix = Array.Empty<byte>();            // L_max * L_max
+        private byte[] _rhs = Array.Empty<byte>();               // L_max * T
+        private byte[] _intermediate = Array.Empty<byte>();      // L_max * T
+        private int[] _workspace = Array.Empty<int>();           // 2 * L_max
+        private byte[] _sourceStaging = Array.Empty<byte>();     // K_max * T
+
+        // Current object
+        private uint _objectId;
+        private FountainDescriptor _desc;
+        private RaptorQParameterSet _ps;
+        private int _K;
+        private int _KPrime;
+        private int _L;
+
+        private uint _sequence;
+        private uint _nextEsi; // 24-bit
+        private int _sentCount; // for OTI repeat
+
+        public FountainEncoderV1()
+        {
+        }
+
+        public void Initialize(int maxObjectBytes, in FountainEncoderOptions options)
+        {
+            _opt = options;
+            _packetSize = options.PacketSize;
+            if (_packetSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.PacketSize));
+            _headerBytes = options.HeaderLayout.FixedHeaderBytes;
+            if (_headerBytes < 2 + 4) throw new ArgumentException("Header too small; must include Version/Flags and FEC Payload ID.");
+            _T = _packetSize - _headerBytes;
+            if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
+
+            // Worst-case K for given max F with constant T
+            int K_max = checked((maxObjectBytes + _T - 1) / _T);
+            if (K_max < 2) K_max = 2; // enforce min supported
+            var psMax = new RaptorQParameterSet(K_max);
+            int L_max = psMax.L;
+            int KPrime_max = psMax.KPrime;
+
+            // Preallocate once; never grow again
+            _matrix = new byte[checked(L_max * L_max)];
+            _rhs = new byte[checked(L_max * _T)];
+            _intermediate = new byte[checked(L_max * _T)];
+            _workspace = new int[checked(L_max * 2)];
+            _sourceStaging = new byte[checked(K_max * _T)];
+
+            _initialized = true;
+        }
+
+        public FountainDescriptor BeginObject(uint objectId, ReadOnlySpan<byte> objectBytes, FountainDescriptor? requested = null)
+        {
+            if (!_initialized) throw new InvalidOperationException("Initialize must be called first.");
+            _objectId = objectId;
+
+            // Z=1 profile
+            _K = checked((objectBytes.Length + _T - 1) / _T);
+            if (_K < 2) _K = 2; // RFC tables expect at least 2
+            _ps = new RaptorQParameterSet(_K);
+            _KPrime = _ps.KPrime;
+            _L = _ps.L;
+
+            // Stage source symbols K*T (zero-padded tail)
+            var src = new Span<byte>(_sourceStaging, 0, _K * _T);
+            src.Clear();
+            objectBytes.CopyTo(src);
+
+            // Compute intermediate symbols once
+            var matrix = new Span<byte>(_matrix, 0, _L * _L);
+            var rhs = new Span<byte>(_rhs, 0, _L * _T);
+            var interm = new Span<byte>(_intermediate, 0, _L * _T);
+            var ws = new Span<int>(_workspace, 0, _L * 2);
+            ComputeIntermediateSymbols(src, _T, in _ps, matrix, rhs, interm, ws);
+
+            // Descriptor and OTI ID
+            byte Z = 1;
+            byte Al = 4;
+            ushort T_ushort = checked((ushort)_T);
+            uint F = checked((uint)objectBytes.Length);
+            uint otiId = Crc32CComputeForOti(F, T_ushort, Z, Al);
+            bool systematic = requested?.Systematic ?? true;
+
+            _desc = new FountainDescriptor(F, T_ushort, Z, Al, systematic, otiId);
+
+            _sequence = 0;
+            _nextEsi = 0;
+            _sentCount = 0;
+
+            return _desc;
+        }
+
+        public bool TryWriteNextPacket(Span<byte> destination, out FountainPacketInfo info)
+        {
+            if (destination.Length != _packetSize) throw new ArgumentOutOfRangeException(nameof(destination), "destination length must equal PacketSize");
+            if (_L == 0) throw new InvalidOperationException("BeginObject must be called first.");
+
+            // Build flags
+            bool includeOtiThisPacket = _opt.EmitOtiInBand && _opt.HeaderLayout.OtiInlineBytes >= 8 && _sentCount < _opt.OtiRepeatCount;
+            var flags = FountainHeaderFlags.None;
+            if (includeOtiThisPacket) flags |= FountainHeaderFlags.OtiInBand;
+            if (_desc.Systematic && _nextEsi < (uint)_K) flags |= FountainHeaderFlags.Systematic;
+
+            // Header
+            var headerSpan = destination.Slice(0, _headerBytes);
+            WriteHeader(headerSpan, includeOtiThisPacket, flags, _objectId, _desc.OtiId, _sequence, sbn: 0, esi: (int)(_nextEsi & 0xFFFFFFu));
+
+            // Payload (T bytes)
+            var payload = destination.Slice(_headerBytes, _T);
+            // Generate symbol for ESI (pass raw ESI; API translates internally)
+            int esiInt = (int)(_nextEsi & 0xFFFFFFu);
+            GenerateEncodingSymbol(
+                new ReadOnlySpan<byte>(_intermediate, 0, _L * _T), _T, in _ps, esiInt, payload);
+
+            info = new FountainPacketInfo(_objectId, 0, _nextEsi & 0xFFFFFFu, flags, _sequence);
+
+            unchecked { _nextEsi = (_nextEsi + 1) & 0xFFFFFFu; }
+            _sequence++;
+            _sentCount++;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private void WriteHeader(Span<byte> dst, bool includeOti, FountainHeaderFlags flags, uint objectId, uint otiId, uint sequence, byte sbn, int esi)
+        {
+            var layout = _opt.HeaderLayout;
+            int idx = 0;
+            dst[idx++] = layout.Version;
+            dst[idx++] = (byte)flags;
+
+            if (layout.IncludeObjectId)
+            {
+                WriteBE32(dst.Slice(idx), objectId); idx += 4;
+            }
+            if (layout.IncludeOtiId)
+            {
+                WriteBE32(dst.Slice(idx), otiId); idx += 4;
+            }
+            if (layout.IncludeSequence)
+            {
+                WriteBE32(dst.Slice(idx), sequence); idx += 4;
+            }
+            if (layout.FpiIsRfc32)
+            {
+                // FEC Payload ID
+                WriteFecPayloadId(sbn, esi, dst.Slice(idx)); idx += 4;
+            }
+
+            // OTI reserved area (always present; populated only when includeOti)
+            if (layout.OtiInlineBytes > 0)
+            {
+                var otiSeg = dst.Slice(idx, layout.OtiInlineBytes);
+                if (includeOti)
+                {
+                    // Minimal OTI: F(4), T(2), Z(1), Al(1) (8 bytes). Rest zero.
+                    otiSeg.Clear();
+                    WriteBE32(otiSeg, _desc.ObjectLength);
+                    WriteBE16(otiSeg.Slice(4), _desc.SymbolSize);
+                    otiSeg[6] = _desc.SourceBlocks;
+                    otiSeg[7] = _desc.Alignment;
+                }
+                else
+                {
+                    // Keep zeros to maintain constant T
+                    otiSeg.Clear();
+                }
+                idx += layout.OtiInlineBytes;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private static void WriteBE32(Span<byte> dst, uint value)
+        {
+            dst[0] = (byte)(value >> 24);
+            dst[1] = (byte)(value >> 16);
+            dst[2] = (byte)(value >> 8);
+            dst[3] = (byte)(value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private static void WriteBE16(Span<byte> dst, ushort value)
+        {
+            dst[0] = (byte)(value >> 8);
+            dst[1] = (byte)(value);
+        }
+    }
+
+    // =========================
+    // Fountain Decoder (V1)
+    // =========================
+
+    /// <summary>
+    /// Allocation-free after Initialize. Accepts packets in any order, dedups, and decodes once K' unique symbols are collected.
+    /// This implementation targets Z=1 for simplicity (single source block).
+    /// </summary>
+    public class FountainDecoderV1 : IFountainDecoder
+    {
+        private FountainDecoderOptions _opt;
+        private int _packetSize;
+        private int _headerBytes;
+        private int _T; // symbol size
+        private bool _initialized;
+
+        // Current object
+        private uint _objectId;
+        private FountainDescriptor _desc;
+        private bool _haveDescriptor;
+        private RaptorQParameterSet _ps;
+        private int _K, _KPrime, _L;
+        private bool _complete;
+
+        // Work buffers (preallocated for max object length)
+        private byte[] _matrix = Array.Empty<byte>();            // L_max * L_max
+        private byte[] _rhs = Array.Empty<byte>();               // L_max * T
+        private byte[] _intermediate = Array.Empty<byte>();      // L_max * T
+        private int[] _workspace = Array.Empty<int>();           // 2 * L_max
+
+        private byte[] _recvSymbols = Array.Empty<byte>();       // K'_max * T
+        private int[] _recvIds = Array.Empty<int>();             // K'_max internal ids
+        private int _recvCount;
+
+        private int[] _esiSet = Array.Empty<int>();              // open-addressing set for dedup (stores ESI 24-bit)
+        private int _esiMask;                                    // length-1 (power of two minus one)
+
+        private byte[] _decodedObject = Array.Empty<byte>();     // maxObjectBytes
+        private int _decodedLength;
+
+        public FountainDecoderV1()
+        {
+        }
+
+        public void Initialize(int maxObjectBytes, in FountainDecoderOptions options)
+        {
+            _opt = options;
+            _packetSize = options.PacketSize;
+            if (_packetSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.PacketSize));
+            _headerBytes = options.HeaderLayout.FixedHeaderBytes;
+            if (_headerBytes < 2 + 4) throw new ArgumentException("Header too small; must include Version/Flags and FEC Payload ID.");
+            _T = _packetSize - _headerBytes;
+            if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
+
+            // Worst-case K for given max F
+            int K_max = checked((maxObjectBytes + _T - 1) / _T);
+            if (K_max < 2) K_max = 2;
+            var psMax = new RaptorQParameterSet(K_max);
+            int L_max = psMax.L;
+            int KPrime_max = psMax.KPrime;
+
+            _matrix = new byte[checked(L_max * L_max)];
+            _rhs = new byte[checked(L_max * _T)];
+            _intermediate = new byte[checked(L_max * _T)];
+            _workspace = new int[checked(L_max * 2)];
+            _recvSymbols = new byte[checked(KPrime_max * _T)];
+            _recvIds = new int[KPrime_max];
+
+            // Dedup set sized to >= 2*KPrime_max (power-of-two)
+            int setSize = 1;
+            while (setSize < (KPrime_max << 1)) setSize <<= 1;
+            _esiSet = new int[setSize];
+            for (int i = 0; i < setSize; i++) _esiSet[i] = -1;
+            _esiMask = setSize - 1;
+
+            _decodedObject = new byte[maxObjectBytes];
+            _initialized = true;
+            Reset();
+        }
+
+        public void BeginObject(uint objectId, in FountainDescriptor descriptor)
+        {
+            if (!_initialized) throw new InvalidOperationException("Initialize first.");
+            Reset();
+            _objectId = objectId;
+            _desc = descriptor;
+            if (descriptor.SourceBlocks != 1) throw new NotSupportedException("This decoder implementation supports Z=1 only.");
+            if (descriptor.SymbolSize != _T) throw new InvalidOperationException("Descriptor symbol size does not match configured PacketSize/header.");
+            _K = checked((int)((descriptor.ObjectLength + descriptor.SymbolSize - 1) / descriptor.SymbolSize));
+            if (_K < 2) _K = 2;
+            _ps = new RaptorQParameterSet(_K);
+            _KPrime = _ps.KPrime;
+            _L = _ps.L;
+            _haveDescriptor = true;
+        }
+
+        public DecodeAccept Ingest(ReadOnlySpan<byte> packet, out FountainPacketInfo info)
+        {
+            if (!_initialized) throw new InvalidOperationException("Initialize first.");
+            if (packet.Length != _packetSize) { info = default; return DecodeAccept.IgnoredBadHeader; }
+
+            // Parse header (Version, Flags, optional IDs, FPI, inline OTI reserved area)
+            byte version = packet[0];
+            var flags = (FountainHeaderFlags)packet[1];
+            if (version != _opt.HeaderLayout.Version) { info = default; return DecodeAccept.IgnoredBadHeader; }
+
+            int idx = 2;
+            uint objectId = 0;
+            uint otiId = 0;
+            uint sequence = 0;
+            if (_opt.HeaderLayout.IncludeObjectId) { objectId = ReadBE32(packet.Slice(idx)); idx += 4; }
+            if (_opt.HeaderLayout.IncludeOtiId) { otiId = ReadBE32(packet.Slice(idx)); idx += 4; }
+            if (_opt.HeaderLayout.IncludeSequence) { sequence = ReadBE32(packet.Slice(idx)); idx += 4; }
+
+            byte sbn = 0; int esi = 0;
+            if (_opt.HeaderLayout.FpiIsRfc32)
+            {
+                ReadFecPayloadId(packet.Slice(idx, 4), out sbn, out esi);
+                idx += 4;
+            }
+
+            // Inline OTI?
+            if (_opt.HeaderLayout.OtiInlineBytes > 0)
+            {
+                var otiSeg = packet.Slice(idx, _opt.HeaderLayout.OtiInlineBytes);
+                idx += _opt.HeaderLayout.OtiInlineBytes;
+
+                if ((flags & FountainHeaderFlags.OtiInBand) != 0 && !_opt.RequireOtiOutOfBand && !_haveDescriptor)
+                {
+                    if (_opt.HeaderLayout.OtiInlineBytes >= 8)
+                    {
+                        uint F = ReadBE32(otiSeg);
+                        ushort T = ReadBE16(otiSeg.Slice(4));
+                        byte Z = otiSeg[6];
+                        byte Al = otiSeg[7];
+                        uint computedOtiId = Crc32CComputeForOti(F, T, Z, Al);
+                        // sanity checks
+                        if (T != _T) { info = default; return DecodeAccept.IgnoredBadHeader; }
+                        // Start object implicitly
+                        var desc = new FountainDescriptor(F, T, Z, Al, (flags & FountainHeaderFlags.Systematic) != 0, computedOtiId);
+                        BeginObject(objectId, in desc);
+                    }
+                }
+            }
+
+            info = new FountainPacketInfo(objectId, sbn, (uint)(esi & 0xFFFFFF), flags, sequence);
+
+            // Object routing
+            if (_haveDescriptor)
+            {
+                if (objectId != _objectId) return DecodeAccept.IgnoredWrongObject;
+            }
+            else
+            {
+                // Can't proceed without OTI if out-of-band required
+                if (_opt.RequireOtiOutOfBand) return DecodeAccept.IgnoredBadHeader;
+                // If still no descriptor (missing inline OTI), ignore until it arrives
+                return DecodeAccept.IgnoredBadHeader;
+            }
+
+            if (_complete) return DecodeAccept.Completed;
+            if (sbn != 0) return DecodeAccept.IgnoredBadHeader; // Z=1 only
+
+            // Dedup by ESI (24-bit)
+            uint uesi = (uint)(esi & 0xFFFFFF);
+            if (!InsertEsi((int)uesi)) return DecodeAccept.Duplicate;
+
+            // Accept symbol if we still need more for a solve attempt
+            if (_recvCount < _KPrime)
+            {
+                // Copy payload into contiguous buffer
+                var dstSym = new Span<byte>(_recvSymbols, _recvCount * _T, _T);
+                packet.Slice(_headerBytes, _T).CopyTo(dstSym);
+                _recvIds[_recvCount] = TranslateEncodingSymbolId(in _ps, esi);
+                _recvCount++;
+            }
+            else
+            {
+                // We already have K' symbols; simple policy: ignore extra (could implement replacement)
+            }
+
+            if (_recvCount == _KPrime)
+            {
+                if (TryDecode())
+                {
+                    _complete = true;
+                    return DecodeAccept.Completed;
+                }
+                // If solve failed, we could keep collecting more symbols and attempt with a different subset.
+                // For now, keep the first K' and ignore extras (rarely fails in practice).
+            }
+
+            return DecodeAccept.Accepted;
+        }
+
+        public bool IsComplete => _complete;
+
+        public ReadOnlySpan<byte> GetObjectSpan()
+        {
+            if (!_complete) return ReadOnlySpan<byte>.Empty;
+            return new ReadOnlySpan<byte>(_decodedObject, 0, _decodedLength);
+        }
+
+        public int CopyObject(Span<byte> destination)
+        {
+            if (!_complete) return 0;
+            int n = Math.Min(destination.Length, _decodedLength);
+            new ReadOnlySpan<byte>(_decodedObject, 0, n).CopyTo(destination);
+            return n;
+        }
+
+        public DecodeProgress Progress => new DecodeProgress((uint)_recvCount, (uint)(_KPrime));
+
+        public void Reset()
+        {
+            _haveDescriptor = false;
+            _complete = false;
+            _recvCount = 0;
+            for (int i = 0; i < _esiSet.Length; i++) _esiSet[i] = -1;
+            _decodedLength = 0;
+        }
+
+        // -------------------------
+        // Internal helpers
+        // -------------------------
+
+        private bool TryDecode()
+        {
+            Debug.Assert(_recvCount == _KPrime);
+
+            int L = _L;
+            int rowStride = L;
+            var matrix = new Span<byte>(_matrix, 0, L * L);
+            matrix.Clear();
+
+            // Build matrix: LDPC rows, HDPC rows, then encoding rows for the selected internal IDs
+            PopulateLdpcRows(matrix, in _ps);
+            PopulateHdpcRows(matrix, in _ps);
+
+            int rowBase = _ps.S + _ps.H;
+            for (int i = 0; i < _KPrime; i++)
+            {
+                WriteEncodingRow(matrix, rowStride, rowBase + i, in _ps, _recvIds[i]);
+            }
+
+            // Build RHS: zeros for prefix, then received symbols in same order
+            var rhs = new Span<byte>(_rhs, 0, L * _T);
+            rhs.Slice(0, rowBase * _T).Clear();
+            var yDst = rhs.Slice(rowBase * _T, _KPrime * _T);
+            new ReadOnlySpan<byte>(_recvSymbols, 0, _KPrime * _T).CopyTo(yDst);
+
+            var interm = new Span<byte>(_intermediate, 0, L * _T);
+            var ws = new Span<int>(_workspace, 0, L * 2);
+            SolveLinearSystem(matrix, rhs, _T, in _ps, interm, ws);
+
+            // Rebuild the original object: generate K source symbols into a staging span then trim to F
+            int totalBytes = _K * _T;
+            if (_decodedObject.Length < totalBytes) return false; // should not happen
+            var outSpan = new Span<byte>(_decodedObject, 0, totalBytes);
+            for (int esi = 0; esi < _K; esi++)
+            {
+                var dst = outSpan.Slice(esi * _T, _T);
+                GenerateEncodingSymbol(interm, _T, in _ps, esi, dst);
+            }
+
+            _decodedLength = checked((int)_desc.ObjectLength);
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private static void ToggleUnitEntry(Span<byte> matrix, int rowStride, int rowIndex, int columnIndex)
+        {
+            int offset = (rowIndex * rowStride) + columnIndex;
+            matrix[offset] = (byte)(matrix[offset] ^ 1);
+        }
+
+        // Writes a single encoding row for a given internal symbol id into the matrix.
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private static void WriteEncodingRow(Span<byte> matrix, int rowStride, int absoluteRow, in RaptorQParameterSet parameters, int internalId)
+        {
+            int w = parameters.W;
+            int p = parameters.P;
+            int p1 = parameters.P1;
+
+            var tuple = TupleGeneratorCreate(in parameters, (uint)internalId);
+            int degree = tuple.Degree;
+            if (degree > 0)
+            {
+                int current = tuple.B;
+                ToggleUnitEntry(matrix, rowStride, absoluteRow, current);
+                int increment = tuple.A;
+                for (int j = 1; j < degree; j++)
+                {
+                    current += increment;
+                    if (current >= w) current -= w;
+                    ToggleUnitEntry(matrix, rowStride, absoluteRow, current);
+                }
+            }
+
+            int extendedDegree = tuple.ExtendedDegree;
+            if (extendedDegree > 0 && p > 0)
+            {
+                int extendedIndex = tuple.ExtendedB;
+                int extendedIncrement = tuple.ExtendedA;
+                NormalizeExtendedIndex(ref extendedIndex, extendedIncrement, p, p1);
+                ToggleUnitEntry(matrix, rowStride, absoluteRow, w + extendedIndex);
+
+                for (int j = 1; j < extendedDegree; j++)
+                {
+                    extendedIndex = (extendedIndex + extendedIncrement) % p1;
+                    NormalizeExtendedIndex(ref extendedIndex, extendedIncrement, p, p1);
+                    ToggleUnitEntry(matrix, rowStride, absoluteRow, w + extendedIndex);
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private static uint ReadBE32(ReadOnlySpan<byte> src)
+        {
+            return (uint)(src[0] << 24 | src[1] << 16 | src[2] << 8 | src[3]);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private static ushort ReadBE16(ReadOnlySpan<byte> src)
+        {
+            return (ushort)(src[0] << 8 | src[1]);
+        }
+
+        // Very small open-addressing set for 24-bit ESI dedup. Returns false if already present.
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private bool InsertEsi(int esi)
+        {
+            int mask = _esiMask;
+            int slot = HashMix(esi) & mask;
+            while (true)
+            {
+                int cur = _esiSet[slot];
+                if (cur == -1)
+                {
+                    _esiSet[slot] = esi;
+                    return true;
+                }
+                if (cur == esi) return false;
+                slot = (slot + 1) & mask;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        private static int HashMix(int x)
+        {
+            unchecked
+            {
+                uint z = (uint)x + 0x9E3779B9u;
+                z ^= z >> 16;
+                z *= 0x85EBCA6Bu;
+                z ^= z >> 13;
+                z *= 0xC2B2AE35u;
+                z ^= z >> 16;
+                return (int)z;
+            }
+        }
+    }
+
+    // =========================
+    // CRC32C for OTI Id
+    // =========================
+
+    internal static readonly uint[] _crc32CTable = CreateTable();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static uint Crc32CCompute(ReadOnlySpan<byte> data)
+    {
+        uint crc = 0xFFFFFFFFu;
+        for (int i = 0; i < data.Length; i++)
+        {
+            uint idx = (crc ^ data[i]) & 0xFFu;
+            crc = _crc32CTable[idx] ^ (crc >> 8);
+        }
+        return ~crc;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static uint Crc32CComputeForOti(uint F, ushort T, byte Z, byte Al)
+    {
+        Span<byte> buf = stackalloc byte[8];
+        buf[0] = (byte)(F >> 24);
+        buf[1] = (byte)(F >> 16);
+        buf[2] = (byte)(F >> 8);
+        buf[3] = (byte)(F);
+        buf[4] = (byte)(T >> 8);
+        buf[5] = (byte)(T);
+        buf[6] = Z;
+        buf[7] = Al;
+        return Crc32CCompute(buf);
+    }
+
+    internal static uint[] CreateTable()
+    {
+        const uint poly = 0x82F63B78u; // reflected 0x1EDC6F41
+        var table = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint crc = i;
+            for (int j = 0; j < 8; j++)
+            {
+                crc = (crc >> 1) ^ ((crc & 1) != 0 ? poly : 0);
+            }
+            table[i] = crc;
+        }
+        return table;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static RaptorQParameterSet CreateParameterSet(int sourceSymbols)
+    {
+        return new RaptorQParameterSet(sourceSymbols);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void ComputeIntermediateSymbols(
+        ReadOnlySpan<byte> sourceSymbols,
+        int symbolSize,
+        in RaptorQParameterSet parameters,
+        Span<byte> matrix,
+        Span<byte> rightHandSide,
+        Span<byte> intermediateSymbols,
+        Span<int> workspace)
+    {
+        BuildLinearSystem(sourceSymbols, symbolSize, in parameters, matrix, rightHandSide);
+        SolveLinearSystem(matrix, rightHandSide, symbolSize, in parameters, intermediateSymbols, workspace);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void GenerateEncodingSymbol(
+        ReadOnlySpan<byte> intermediateSymbols,
+        int symbolSize,
+        in RaptorQParameterSet parameters,
+        int encodingSymbolId,
+        Span<byte> destination)
+    {
+        int internalSymbolId = TranslateEncodingSymbolId(in parameters, encodingSymbolId);
+        TupleData tuple = TupleGeneratorCreate(in parameters, (uint)internalSymbolId);
+        GenerateEncodingSymbol(in parameters, intermediateSymbols, symbolSize, in tuple, destination);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static int DegreeDistributionSample(uint value, int symbolCount)
+    {
+        const uint Precision = 1u << 20;
+
+        if (symbolCount < 2)
+        {
+            throw new ArgumentOutOfRangeException(nameof(symbolCount), symbolCount, "Symbol count must be at least 2.");
+        }
+
+        uint boundedValue = value % Precision;
+        ReadOnlySpan<int> cumulative = Rfc6330Tables.DegreeCumulative;
+
+        int degree = 1;
+        int length = cumulative.Length;
+        while (degree < length)
+        {
+            if (boundedValue < (uint)cumulative[degree])
+            {
+                break;
+            }
+
+            degree += 1;
+        }
+
+        if (degree >= length)
+        {
+            degree = length - 1;
+        }
+
+        int maximumDegree = symbolCount - 2;
+        if (maximumDegree < 1)
+        {
+            maximumDegree = 1;
+        }
+
+        if (degree > maximumDegree)
+        {
+            degree = maximumDegree;
+        }
+
+        return degree;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void GenerateEncodingSymbol(
+        in RaptorQParameterSet parameters,
+        ReadOnlySpan<byte> intermediateSymbols,
+        int symbolSize,
+        in TupleData tuple,
+        Span<byte> destination)
+    {
+        if (symbolSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(symbolSize), symbolSize, "Symbol size must be positive.");
+        }
+
+        if (destination.Length != symbolSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(destination), destination.Length, "Destination span length must equal symbol size.");
+        }
+
+        int expectedByteCount = parameters.L * symbolSize;
+        if (intermediateSymbols.Length < expectedByteCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(intermediateSymbols), intermediateSymbols.Length, "Insufficient intermediate symbol data supplied.");
+        }
+
+        int w = parameters.W;
+        int p = parameters.P;
+        int p1 = parameters.P1;
+
+        int b = tuple.B;
+        if (b < 0 || b >= w)
+        {
+            throw new ArgumentOutOfRangeException(nameof(tuple), b, "Tuple parameter b must be in [0, W).");
+        }
+
+        ReadOnlySpan<byte> current = GetSymbolSpan(intermediateSymbols, b, symbolSize);
+        current.CopyTo(destination);
+
+        int degree = tuple.Degree;
+        int a = tuple.A;
+        for (int j = 1; j < degree; j += 1)
+        {
+            b += a;
+            if (b >= w)
+            {
+                b -= w;
+            }
+
+            current = GetSymbolSpan(intermediateSymbols, b, symbolSize);
+            SymbolXor(destination, current);
+        }
+
+        int extendedDegree = tuple.ExtendedDegree;
+        if (extendedDegree > 0 && p > 0)
+        {
+            int b1 = tuple.ExtendedB;
+            int a1 = tuple.ExtendedA;
+
+            NormalizeExtendedIndex(ref b1, a1, p, p1);
+            current = GetSymbolSpan(intermediateSymbols, w + b1, symbolSize);
+            SymbolXor(destination, current);
+
+            for (int j = 1; j < extendedDegree; j += 1)
+            {
+                b1 = (b1 + a1) % p1;
+                NormalizeExtendedIndex(ref b1, a1, p, p1);
+                current = GetSymbolSpan(intermediateSymbols, w + b1, symbolSize);
+                SymbolXor(destination, current);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static int TranslateEncodingSymbolId(in RaptorQParameterSet parameters, int encodingSymbolId)
+    {
+        if (encodingSymbolId < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(encodingSymbolId), encodingSymbolId, "Encoding Symbol ID must be non-negative.");
+        }
+
+        if (encodingSymbolId < parameters.K)
+        {
+            return encodingSymbolId;
+        }
+
+        return encodingSymbolId + (parameters.KPrime - parameters.K);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static ReadOnlySpan<byte> GetSymbolSpan(ReadOnlySpan<byte> intermediateSymbols, int index, int symbolSize)
+    {
+        int offset = index * symbolSize;
+        return intermediateSymbols.Slice(offset, symbolSize);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void NormalizeExtendedIndex(ref int index, int increment, int p, int p1)
+    {
+        while (index >= p)
+        {
+            index = (index + increment) % p1;
+        }
+    }
+
+    internal const int GaloisField256GeneratorOrder = 255;
+
+    internal static byte GaloisField256Multiply(byte left, byte right)
+    {
+        if (left == 0 || right == 0)
+        {
+            return 0;
+        }
+
+        int logSum = Rfc6330Tables.OctLog[left] + Rfc6330Tables.OctLog[right];
+        if (logSum >= GaloisField256GeneratorOrder)
+        {
+            logSum -= GaloisField256GeneratorOrder;
+        }
+
+        return Rfc6330Tables.OctExp[logSum];
+    }
+
+    internal static byte GaloisField256Divide(byte numerator, byte denominator)
+    {
+        if (denominator == 0)
+        {
+            throw new DivideByZeroException("Attempted to divide by zero in GF(256).");
+        }
+
+        if (numerator == 0)
+        {
+            return 0;
+        }
+
+        int logDiff = Rfc6330Tables.OctLog[numerator] - Rfc6330Tables.OctLog[denominator];
+        if (logDiff < 0)
+        {
+            logDiff += GaloisField256GeneratorOrder;
+        }
+
+        return Rfc6330Tables.OctExp[logDiff];
+    }
+
+    internal const byte IntermediateBuilderAlphaOctet = 2;
+
+
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void CreateExtendedSourceBlock(ReadOnlySpan<byte> sourceSymbols, int symbolSize, in RaptorQParameterSet parameters, Span<byte> destination)
+    {
+        if (symbolSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(symbolSize), symbolSize, "Symbol size must be positive.");
+        }
+
+        int expectedSourceBytes = parameters.K * symbolSize;
+        if (sourceSymbols.Length != expectedSourceBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sourceSymbols), sourceSymbols.Length, "Source symbol payload length does not match K * T.");
+        }
+
+        int expectedDestinationBytes = parameters.KPrime * symbolSize;
+        if (destination.Length != expectedDestinationBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(destination), destination.Length, "Destination span length must equal K\' * T.");
+        }
+
+        sourceSymbols.CopyTo(destination);
+        destination.Slice(sourceSymbols.Length).Clear();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void CreateRightHandSide(ReadOnlySpan<byte> extendedSourceBlock, int symbolSize, in RaptorQParameterSet parameters, Span<byte> destination)
+    {
+        if (symbolSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(symbolSize), symbolSize, "Symbol size must be positive.");
+        }
+
+        int expectedSourceLength = parameters.KPrime * symbolSize;
+        if (extendedSourceBlock.Length != expectedSourceLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(extendedSourceBlock), extendedSourceBlock.Length, "Extended source block length must equal K\' * T.");
+        }
+
+        int expectedDestinationLength = parameters.L * symbolSize;
+        if (destination.Length != expectedDestinationLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(destination), destination.Length, "Destination span length must equal L * T.");
+        }
+
+        int prefixSymbols = parameters.S + parameters.H;
+        int prefixBytes = prefixSymbols * symbolSize;
+        destination.Slice(0, prefixBytes).Clear();
+        extendedSourceBlock.CopyTo(destination.Slice(prefixBytes));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void PopulateLdpcRows(Span<byte> matrix, in RaptorQParameterSet parameters)
+    {
+        int totalSymbols = parameters.L;
+        int totalEntries = totalSymbols * totalSymbols;
+        if (matrix.Length < totalEntries)
+        {
+            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L entries.");
+        }
+
+        int s = parameters.S;
+        if (s == 0)
+        {
+            return;
+        }
+
+        int rowStride = totalSymbols;
+        int identityColumnBase = parameters.B;
+        for (int row = 0; row < s; row += 1)
+        {
+            int identityColumn = identityColumnBase + row;
+            ToggleUnitEntry(matrix, rowStride, row, identityColumn);
+        }
+
+        int nonLdpcColumnCount = parameters.B;
+        for (int column = 0; column < nonLdpcColumnCount; column += 1)
+        {
+            int step = 1 + (column / s);
+            int rowIndex = column % s;
+            ToggleUnitEntry(matrix, rowStride, rowIndex, column);
+
+            rowIndex += step;
+            rowIndex %= s;
+            ToggleUnitEntry(matrix, rowStride, rowIndex, column);
+
+            rowIndex += step;
+            rowIndex %= s;
+            ToggleUnitEntry(matrix, rowStride, rowIndex, column);
+        }
+
+        int p = parameters.P;
+        if (p == 0)
+        {
+            return;
+        }
+
+        int w = parameters.W;
+        for (int row = 0; row < s; row += 1)
+        {
+            int columnA = w + (row % p);
+            int columnB = w + ((row + 1) % p);
+            ToggleUnitEntry(matrix, rowStride, row, columnA);
+            ToggleUnitEntry(matrix, rowStride, row, columnB);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void PopulateHdpcRows(Span<byte> matrix, in RaptorQParameterSet parameters)
+    {
+        int totalSymbols = parameters.L;
+        int totalEntries = totalSymbols * totalSymbols;
+        if (matrix.Length < totalEntries)
+        {
+            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L entries.");
+        }
+
+        int h = parameters.H;
+        if (h == 0)
+        {
+            return;
+        }
+
+        int rowStride = totalSymbols;
+        int rowBase = parameters.S;
+        int identityColumnStart = totalSymbols - h;
+        int columnCount = parameters.KPrime + parameters.S;
+        if (columnCount <= 0)
+        {
+            throw new InvalidOperationException("Invalid column count for HDPC block.");
+        }
+
+        int lastColumnIndex = columnCount - 1;
+        Span<byte> accumulator = stackalloc byte[h];
+        Span<byte> mtColumn = stackalloc byte[h];
+
+        FillMtColumn(lastColumnIndex, mtColumn, in parameters);
+        mtColumn.CopyTo(accumulator);
+        WriteHdpcColumn(matrix, rowStride, rowBase, lastColumnIndex, accumulator);
+
+        for (int column = lastColumnIndex - 1; column >= 0; column -= 1)
+        {
+            MultiplyColumnByAlpha(accumulator);
+            FillMtColumn(column, mtColumn, in parameters);
+            AddColumn(accumulator, mtColumn);
+            WriteHdpcColumn(matrix, rowStride, rowBase, column, accumulator);
+        }
+
+        for (int row = 0; row < h; row += 1)
+        {
+            int absoluteRow = rowBase + row;
+            int identityColumn = identityColumnStart + row;
+            matrix[(absoluteRow * rowStride) + identityColumn] = 1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void PopulateEncodingRows(Span<byte> matrix, in RaptorQParameterSet parameters)
+    {
+        int totalSymbols = parameters.L;
+        int totalEntries = totalSymbols * totalSymbols;
+        if (matrix.Length < totalEntries)
+        {
+            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L entries.");
+        }
+
+        int kPrime = parameters.KPrime;
+        if (kPrime == 0)
+        {
+            return;
+        }
+
+        int rowStride = totalSymbols;
+        int rowBase = parameters.S + parameters.H;
+        int w = parameters.W;
+        int p = parameters.P;
+        int p1 = parameters.P1;
+
+        for (int index = 0; index < kPrime; index += 1)
+        {
+            int absoluteRow = rowBase + index;
+            TupleData tuple = TupleGeneratorCreate(parameters, (uint)index);
+            int degree = tuple.Degree;
+            if (degree > 0)
+            {
+                int current = tuple.B;
+                ToggleUnitEntry(matrix, rowStride, absoluteRow, current);
+                int increment = tuple.A;
+                for (int j = 1; j < degree; j += 1)
+                {
+                    current += increment;
+                    if (current >= w)
+                    {
+                        current -= w;
+                    }
+
+                    ToggleUnitEntry(matrix, rowStride, absoluteRow, current);
+                }
+            }
+
+            int extendedDegree = tuple.ExtendedDegree;
+            if (extendedDegree <= 0 || p == 0)
+            {
+                continue;
+            }
+
+            int extendedIndex = tuple.ExtendedB;
+            int extendedIncrement = tuple.ExtendedA;
+            NormalizeExtendedIndex(ref extendedIndex, extendedIncrement, p, p1);
+            ToggleUnitEntry(matrix, rowStride, absoluteRow, w + extendedIndex);
+
+            for (int j = 1; j < extendedDegree; j += 1)
+            {
+                extendedIndex = (extendedIndex + extendedIncrement) % p1;
+                NormalizeExtendedIndex(ref extendedIndex, extendedIncrement, p, p1);
+                ToggleUnitEntry(matrix, rowStride, absoluteRow, w + extendedIndex);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void SolveLinearSystem(Span<byte> matrix, Span<byte> rightHandSide, int symbolSize, in RaptorQParameterSet parameters, Span<byte> destination, Span<int> workspace)
+    {
+        if (symbolSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(symbolSize), symbolSize, "Symbol size must be positive.");
+        }
+
+        int totalSymbols = parameters.L;
+        int requiredMatrixLength = totalSymbols * totalSymbols;
+        if (matrix.Length < requiredMatrixLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L entries.");
+        }
+
+        int requiredVectorLength = totalSymbols * symbolSize;
+        if (rightHandSide.Length < requiredVectorLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(rightHandSide), rightHandSide.Length, "Right-hand side span must supply L symbols.");
+        }
+
+        if (destination.Length < requiredVectorLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(destination), destination.Length, "Destination span must supply room for L symbols.");
+        }
+
+        int requiredWorkspaceLength = totalSymbols * 2;
+        if (workspace.Length < requiredWorkspaceLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(workspace), workspace.Length, "Workspace span must supply at least 2 * L entries.");
+        }
+
+        Span<int> columnPermutation = workspace.Slice(0, totalSymbols);
+        Span<int> pivotColumns = workspace.Slice(totalSymbols, totalSymbols);
+
+        for (int index = 0; index < totalSymbols; index += 1)
+        {
+            columnPermutation[index] = index;
+        }
+
+        int rowStride = totalSymbols;
+        int hdpcStart = parameters.S;
+        int hdpcEnd = parameters.S + parameters.H;
+
+        for (int pivot = 0; pivot < totalSymbols; pivot += 1)
+        {
+            int pivotRow = FindPivotRow(matrix, rowStride, pivot, pivot, totalSymbols, totalSymbols, hdpcStart, hdpcEnd);
+            if (pivotRow < 0)
+            {
+                throw new InvalidOperationException("Singular matrix encountered while solving for intermediate symbols.");
+            }
+
+            if (pivotRow != pivot)
+            {
+                SwapMatrixRows(matrix, rowStride, pivotRow, pivot);
+                SwapRightHandSideRows(rightHandSide, symbolSize, pivotRow, pivot);
+            }
+
+            int pivotRowOffset = pivot * rowStride;
+            int pivotColumn = FindPivotColumn(matrix, pivotRowOffset, pivot, totalSymbols);
+            if (pivotColumn < 0)
+            {
+                throw new InvalidOperationException("Unable to locate a pivot column with a non-zero value.");
+            }
+
+            if (pivotColumn != pivot)
+            {
+                SwapMatrixColumns(matrix, rowStride, pivotColumn, pivot);
+                int tempColumn = columnPermutation[pivotColumn];
+                columnPermutation[pivotColumn] = columnPermutation[pivot];
+                columnPermutation[pivot] = tempColumn;
+                pivotColumn = pivot;
+                pivotRowOffset = pivot * rowStride;
+            }
+
+            int pivotColumnCount = ExtractNonZeroColumns(matrix, pivotRowOffset, pivot, totalSymbols, pivotColumns);
+            if (pivotColumnCount == 0)
+            {
+                throw new InvalidOperationException("Pivot row is zero; matrix is singular.");
+            }
+
+            byte pivotValue = matrix[pivotRowOffset + pivot];
+            if (pivotValue == 0)
+            {
+                throw new InvalidOperationException("Pivot value is zero after column swap; matrix is singular.");
+            }
+
+            Span<byte> pivotSymbolSpan = rightHandSide.Slice(pivot * symbolSize, symbolSize);
+            if (pivotValue != 1)
+            {
+                byte inverse = GaloisField256Divide(1, pivotValue);
+                NormalizePivotRow(matrix, pivotRowOffset, pivotColumns, pivotColumnCount, inverse);
+                SymbolMultiply(pivotSymbolSpan, inverse);
+            }
+
+            int eliminationStart = 0;
+            if (pivotColumns[0] == pivot)
+            {
+                eliminationStart = 1;
+            }
+
+            for (int row = 0; row < totalSymbols; row += 1)
+            {
+                if (row == pivot)
+                {
+                    continue;
+                }
+
+                int rowOffset = row * rowStride;
+                byte factor = matrix[rowOffset + pivot];
+                if (factor == 0)
+                {
+                    continue;
+                }
+
+                matrix[rowOffset + pivot] = 0;
+
+                Span<byte> targetSymbol = rightHandSide.Slice(row * symbolSize, symbolSize);
+                MultiplyAdd(targetSymbol, pivotSymbolSpan, factor);
+
+                for (int index = eliminationStart; index < pivotColumnCount; index += 1)
+                {
+                    int column = pivotColumns[index];
+                    byte pivotEntry = matrix[pivotRowOffset + column];
+                    if (pivotEntry == 0)
+                    {
+                        continue;
+                    }
+
+                    int elementIndex = rowOffset + column;
+                    byte product = GaloisField256Multiply(pivotEntry, factor);
+                    matrix[elementIndex] = (byte)(matrix[elementIndex] ^ product);
+                }
+            }
+        }
+
+        for (int row = 0; row < totalSymbols; row += 1)
+        {
+            int columnIndex = columnPermutation[row];
+            ReadOnlySpan<byte> solvedSymbol = rightHandSide.Slice(row * symbolSize, symbolSize);
+            solvedSymbol.CopyTo(destination.Slice(columnIndex * symbolSize, symbolSize));
+        }
+    }
+
+    internal static int FindPivotRow(Span<byte> matrix, int rowStride, int startRow, int columnStart, int columnEnd, int totalRows, int hdpcStart, int hdpcEnd)
+    {
+        int bestRow = -1;
+        int bestWeight = int.MaxValue;
+        bool bestIsHdpc = false;
+
+        for (int row = startRow; row < totalRows; row += 1)
+        {
+            int rowOffset = row * rowStride;
+            int weight = CountNonZeroInRange(matrix, rowOffset, columnStart, columnEnd);
+            if (weight == 0)
+            {
+                continue;
+            }
+
+            bool isHdpc = row >= hdpcStart && row < hdpcEnd;
+            if (bestRow == -1 || weight < bestWeight || (weight == bestWeight && bestIsHdpc && !isHdpc))
+            {
+                bestRow = row;
+                bestWeight = weight;
+                bestIsHdpc = isHdpc;
+            }
+        }
+
+        return bestRow;
+    }
+
+    internal static int FindPivotColumn(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd)
+    {
+        for (int column = columnStart; column < columnEnd; column += 1)
+        {
+            if (matrix[rowOffset + column] != 0)
+            {
+                return column;
+            }
+        }
+
+        return -1;
+    }
+
+    internal static int ExtractNonZeroColumns(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd, Span<int> destination)
+    {
+        int count = 0;
+        for (int column = columnStart; column < columnEnd; column += 1)
+        {
+            if (matrix[rowOffset + column] != 0)
+            {
+                destination[count] = column;
+                count += 1;
+            }
+        }
+
+        return count;
+    }
+
+    internal static void NormalizePivotRow(Span<byte> matrix, int rowOffset, Span<int> columns, int count, byte inverse)
+    {
+        for (int index = 0; index < count; index += 1)
+        {
+            int column = columns[index];
+            int elementIndex = rowOffset + column;
+            matrix[elementIndex] = GaloisField256Multiply(matrix[elementIndex], inverse);
+        }
+
+        int pivotColumn = columns[0];
+        matrix[rowOffset + pivotColumn] = 1;
+    }
+
+    internal static int CountNonZeroInRange(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd)
+    {
+        int count = 0;
+        for (int column = columnStart; column < columnEnd; column += 1)
+        {
+            if (matrix[rowOffset + column] != 0)
+            {
+                count += 1;
+            }
+        }
+
+        return count;
+    }
+
+    internal static void SwapMatrixColumns(Span<byte> matrix, int rowStride, int leftColumn, int rightColumn)
+    {
+        if (leftColumn == rightColumn)
+        {
+            return;
+        }
+
+        int totalRows = matrix.Length / rowStride;
+        for (int row = 0; row < totalRows; row += 1)
+        {
+            int offset = row * rowStride;
+            byte leftValue = matrix[offset + leftColumn];
+            matrix[offset + leftColumn] = matrix[offset + rightColumn];
+            matrix[offset + rightColumn] = leftValue;
+        }
+    }
+
+    internal static void SwapMatrixRows(Span<byte> matrix, int rowStride, int leftRow, int rightRow)
+    {
+        if (leftRow == rightRow)
+        {
+            return;
+        }
+
+        int leftOffset = leftRow * rowStride;
+        int rightOffset = rightRow * rowStride;
+        for (int column = 0; column < rowStride; column += 1)
+        {
+            byte leftValue = matrix[leftOffset + column];
+            matrix[leftOffset + column] = matrix[rightOffset + column];
+            matrix[rightOffset + column] = leftValue;
+        }
+    }
+
+    internal static void SwapRightHandSideRows(Span<byte> rightHandSide, int symbolSize, int leftRow, int rightRow)
+    {
+        if (leftRow == rightRow)
+        {
+            return;
+        }
+
+        int leftOffset = leftRow * symbolSize;
+        int rightOffset = rightRow * symbolSize;
+        for (int index = 0; index < symbolSize; index += 1)
+        {
+            byte leftValue = rightHandSide[leftOffset + index];
+            rightHandSide[leftOffset + index] = rightHandSide[rightOffset + index];
+            rightHandSide[rightOffset + index] = leftValue;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void BuildLinearSystem(ReadOnlySpan<byte> sourceSymbols, int symbolSize, in RaptorQParameterSet parameters, Span<byte> matrix, Span<byte> rightHandSide)
+    {
+        if (symbolSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(symbolSize), symbolSize, "Symbol size must be positive.");
+        }
+
+        int totalSymbols = parameters.L;
+        int requiredMatrixLength = totalSymbols * totalSymbols;
+        if (matrix.Length < requiredMatrixLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L entries.");
+        }
+
+        int requiredSourceLength = parameters.K * symbolSize;
+        if (sourceSymbols.Length != requiredSourceLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sourceSymbols), sourceSymbols.Length, "Source symbol payload length must equal K * T.");
+        }
+
+        int rightHandSideLength = totalSymbols * symbolSize;
+        if (rightHandSide.Length < rightHandSideLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(rightHandSide), rightHandSide.Length, "Right-hand side span must supply L symbols.");
+        }
+
+        PopulateMatrix(matrix, in parameters);
+
+        int extendedLength = parameters.KPrime * symbolSize;
+        Span<byte> extendedSource = rightHandSide.Slice((parameters.S + parameters.H) * symbolSize, extendedLength);
+        CreateExtendedSourceBlock(sourceSymbols, symbolSize, in parameters, extendedSource);
+
+        Span<byte> constructedRightHandSide = rightHandSide.Slice(0, rightHandSideLength);
+        CreateRightHandSide(extendedSource, symbolSize, in parameters, constructedRightHandSide);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void PopulateMatrix(Span<byte> matrix, in RaptorQParameterSet parameters)
+    {
+        int totalSymbols = parameters.L;
+        int totalEntries = totalSymbols * totalSymbols;
+        if (matrix.Length < totalEntries)
+        {
+            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L entries.");
+        }
+
+        matrix.Slice(0, totalEntries).Clear();
+        PopulateLdpcRows(matrix, in parameters);
+        PopulateHdpcRows(matrix, in parameters);
+        PopulateEncodingRows(matrix, in parameters);
+    }
+
+    internal static void ToggleUnitEntry(Span<byte> matrix, int rowStride, int rowIndex, int columnIndex)
+    {
+        int offset = (rowIndex * rowStride) + columnIndex;
+        matrix[offset] = (byte)(matrix[offset] ^ 1);
+    }
+
+    internal static void WriteHdpcColumn(Span<byte> matrix, int rowStride, int rowBase, int columnIndex, ReadOnlySpan<byte> values)
+    {
+        for (int row = 0; row < values.Length; row += 1)
+        {
+            int absoluteRow = rowBase + row;
+            int offset = (absoluteRow * rowStride) + columnIndex;
+            matrix[offset] = values[row];
+        }
+    }
+
+    internal static void MultiplyColumnByAlpha(Span<byte> values)
+    {
+        for (int index = 0; index < values.Length; index += 1)
+        {
+            values[index] = GaloisField256Multiply(values[index], IntermediateBuilderAlphaOctet);
+        }
+    }
+
+    internal static void AddColumn(Span<byte> destination, ReadOnlySpan<byte> source)
+    {
+        for (int index = 0; index < destination.Length; index += 1)
+        {
+            destination[index] = (byte)(destination[index] ^ source[index]);
+        }
+    }
+
+    internal static void FillMtColumn(int columnIndex, Span<byte> destination, in RaptorQParameterSet parameters)
+    {
+        destination.Clear();
+
+        int h = parameters.H;
+        if (h == 0)
+        {
+            return;
+        }
+
+        int columnCount = parameters.KPrime + parameters.S;
+        if (columnIndex == columnCount - 1)
+        {
+            byte value = 1;
+            for (int row = 0; row < h; row += 1)
+            {
+                destination[row] = value;
+                value = GaloisField256Multiply(value, IntermediateBuilderAlphaOctet);
+            }
+
+            return;
+        }
+
+        int rowA = (int)RaptorQRandomNext((uint)(columnIndex + 1), 6, (uint)h);
+        destination[rowA] = (byte)(destination[rowA] ^ 1);
+
+        if (h > 1)
+        {
+            uint modulus = (uint)(h - 1);
+            uint offset = RaptorQRandomNext((uint)(columnIndex + 1), 7, modulus);
+            int rowB = (rowA + (int)offset + 1) % h;
+            destination[rowB] = (byte)(destination[rowB] ^ 1);
+        }
+    }
+
+    internal const int FecPayloadIdLength = 4;
+    internal const int EncodingSymbolIdBitCount = 24;
+    internal const int EncodingSymbolIdMask = (1 << EncodingSymbolIdBitCount) - 1;
+
+    internal static void WriteFecPayloadId(byte sourceBlockNumber, int encodingSymbolId, Span<byte> destination)
+    {
+        if (destination.Length < FecPayloadIdLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(destination), destination.Length, "Destination span too small for FEC Payload ID.");
+        }
+
+        if (encodingSymbolId < 0 || encodingSymbolId > EncodingSymbolIdMask)
+        {
+            throw new ArgumentOutOfRangeException(nameof(encodingSymbolId), encodingSymbolId, "Encoding Symbol ID must be between 0 and 2^24 - 1.");
+        }
+
+        destination[0] = sourceBlockNumber;
+        destination[1] = (byte)((encodingSymbolId >> 16) & 0xFF);
+        destination[2] = (byte)((encodingSymbolId >> 8) & 0xFF);
+        destination[3] = (byte)(encodingSymbolId & 0xFF);
+    }
+
+    internal static void ReadFecPayloadId(ReadOnlySpan<byte> payloadId, out byte sourceBlockNumber, out int encodingSymbolId)
+    {
+        if (payloadId.Length < FecPayloadIdLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(payloadId), payloadId.Length, "Payload ID span too small.");
+        }
+
+        sourceBlockNumber = payloadId[0];
+        encodingSymbolId = (payloadId[1] << 16) | (payloadId[2] << 8) | payloadId[3];
+    }
+
+    internal static PartitionResult Partition(int totalLength, int partitionCount)
+    {
+        if (totalLength < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(totalLength), totalLength, "Total length must be non-negative.");
+        }
+
+        if (partitionCount <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(partitionCount), partitionCount, "Partition count must be positive.");
+        }
+
+        int smallerPartSize = totalLength / partitionCount;
+        int largerPartSize = (totalLength + partitionCount - 1) / partitionCount;
+        int largerPartCount = totalLength - (smallerPartSize * partitionCount);
+        if (largerPartCount < 0)
+        {
+            largerPartCount = 0;
+        }
+
+        int smallerPartCount = partitionCount - largerPartCount;
+        return new PartitionResult(largerPartSize, smallerPartSize, largerPartCount, smallerPartCount);
+    }
+
+    internal static ObjectPartition ComputeObjectPartition(int transferLength, int symbolSize, int sourceBlockCount, int subBlockCount, int alignment)
+    {
+        if (transferLength < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(transferLength), transferLength, "Transfer length must be non-negative.");
+        }
+
+        if (symbolSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(symbolSize), symbolSize, "Symbol size must be positive.");
+        }
+
+        if (alignment <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(alignment), alignment, "Alignment must be positive.");
+        }
+
+        if (symbolSize % alignment != 0)
+        {
+            throw new ArgumentException("Symbol size must be a multiple of the alignment parameter.", nameof(symbolSize));
+        }
+
+        if (sourceBlockCount <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sourceBlockCount), sourceBlockCount, "Source block count must be positive.");
+        }
+
+        if (subBlockCount <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(subBlockCount), subBlockCount, "Sub-block count must be positive.");
+        }
+
+        int totalSymbolCount = (transferLength + symbolSize - 1) / symbolSize;
+        PartitionResult blockPartition = Partition(totalSymbolCount, sourceBlockCount);
+        int subSymbolUnits = symbolSize / alignment;
+        PartitionResult subSymbolPartition = Partition(subSymbolUnits, subBlockCount);
+
+        int largerSubSymbolSize = subSymbolPartition.LargerPartSize * alignment;
+        int smallerSubSymbolSize = subSymbolPartition.SmallerPartSize * alignment;
+        int paddingBytes = (totalSymbolCount * symbolSize) - transferLength;
+        if (paddingBytes < 0)
+        {
+            paddingBytes = 0;
+        }
+
+        int maximumSymbolsPerBlock = Math.Max(blockPartition.LargerPartSize, blockPartition.SmallerPartSize);
+        int supportedKMax = Rfc6330Tables.SupportedK[Rfc6330Tables.SupportedK.Length - 1];
+        if (maximumSymbolsPerBlock > supportedKMax)
+        {
+            throw new ArgumentException("Derived source block size exceeds K'_max (56403).", nameof(sourceBlockCount));
+        }
+
+        return new ObjectPartition(
+            totalSymbolCount,
+            blockPartition.LargerPartSize,
+            blockPartition.SmallerPartSize,
+            blockPartition.LargerPartCount,
+            blockPartition.SmallerPartCount,
+            largerSubSymbolSize,
+            smallerSubSymbolSize,
+            subSymbolPartition.LargerPartCount,
+            subSymbolPartition.SmallerPartCount,
+            symbolSize,
+            alignment,
+            paddingBytes);
+    }
+
+
+    internal readonly struct PartitionResult
+    {
+        internal PartitionResult(int largerPartSize, int smallerPartSize, int largerPartCount, int smallerPartCount)
+        {
+            LargerPartSize = largerPartSize;
+            SmallerPartSize = smallerPartSize;
+            LargerPartCount = largerPartCount;
+            SmallerPartCount = smallerPartCount;
+        }
+
+        internal int LargerPartSize { get; }
+        internal int SmallerPartSize { get; }
+        internal int LargerPartCount { get; }
+        internal int SmallerPartCount { get; }
+        internal int PartitionCount => LargerPartCount + SmallerPartCount;
+    }
+
+    internal readonly struct ObjectPartition
+    {
+        internal ObjectPartition(
+            int totalSymbolCount,
+            int largerSourceBlockSymbolCount,
+            int smallerSourceBlockSymbolCount,
+            int largerSourceBlockCount,
+            int smallerSourceBlockCount,
+            int largerSubSymbolSize,
+            int smallerSubSymbolSize,
+            int largerSubBlockCount,
+            int smallerSubBlockCount,
+            int symbolSize,
+            int alignment,
+            int paddingBytes)
+        {
+            TotalSymbolCount = totalSymbolCount;
+            LargerSourceBlockSymbolCount = largerSourceBlockSymbolCount;
+            SmallerSourceBlockSymbolCount = smallerSourceBlockSymbolCount;
+            LargerSourceBlockCount = largerSourceBlockCount;
+            SmallerSourceBlockCount = smallerSourceBlockCount;
+            LargerSubSymbolSize = largerSubSymbolSize;
+            SmallerSubSymbolSize = smallerSubSymbolSize;
+            LargerSubBlockCount = largerSubBlockCount;
+            SmallerSubBlockCount = smallerSubBlockCount;
+            SymbolSize = symbolSize;
+            Alignment = alignment;
+            PaddingBytes = paddingBytes;
+        }
+
+        internal int TotalSymbolCount { get; }
+        internal int LargerSourceBlockSymbolCount { get; }
+        internal int SmallerSourceBlockSymbolCount { get; }
+        internal int LargerSourceBlockCount { get; }
+        internal int SmallerSourceBlockCount { get; }
+        internal int LargerSubSymbolSize { get; }
+        internal int SmallerSubSymbolSize { get; }
+        internal int LargerSubBlockCount { get; }
+        internal int SmallerSubBlockCount { get; }
+        internal int SymbolSize { get; }
+        internal int Alignment { get; }
+        internal int PaddingBytes { get; }
+
+        internal int SourceBlockCount => LargerSourceBlockCount + SmallerSourceBlockCount;
+        internal int SubBlockCount => LargerSubBlockCount + SmallerSubBlockCount;
+    }
+
+    internal readonly struct RaptorQParameterSet
+    {
+        internal int K { get; }
+        internal int KPrime { get; }
+        internal int J { get; }
+        internal int S { get; }
+        internal int H { get; }
+        internal int W { get; }
+        internal int L { get; }
+        internal int P { get; }
+        internal int P1 { get; }
+        internal int B { get; }
+        internal int U { get; }
+
+        internal RaptorQParameterSet(int sourceSymbols)
+        {
+            if (sourceSymbols <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(sourceSymbols), sourceSymbols, "Source symbol count must be positive.");
+            }
+
+            K = sourceSymbols;
+            KPrime = ResolveExtendedSymbolCount(sourceSymbols);
+
+            if (!Rfc6330Tables.TryGetKPrimeParameters(KPrime, out int tableJ, out int tableS, out int tableH, out int tableW))
+            {
+                throw new InvalidOperationException("Unsupported source symbol count.");
+            }
+
+            J = tableJ;
+            S = tableS;
+            H = tableH;
+            W = tableW;
+
+            L = KPrime + S + H;
+            P = L - W;
+            P1 = NextPrimeGreaterOrEqual(P);
+            B = W - S;
+            U = W - P;
+        }
+
+        internal static int ResolveExtendedSymbolCount(int sourceSymbols)
+        {
+            ReadOnlySpan<int> supported = Rfc6330Tables.SupportedK;
+            int low = 0;
+            int high = supported.Length - 1;
+            int result = -1;
+
+            while (low <= high)
+            {
+                int mid = (low + high) >> 1;
+                int candidate = supported[mid];
+
+                if (candidate >= sourceSymbols && candidate != 0)
+                {
+                    result = candidate;
+                    high = mid - 1;
+                }
+                else
+                {
+                    low = mid + 1;
+                }
+            }
+
+            if (result <= 0)
+            {
+                throw new InvalidOperationException("No supported extended symbol count for the requested source symbol count.");
+            }
+
+            return result;
+        }
+
+        internal static int NextPrimeGreaterOrEqual(int value)
+        {
+            if (value <= 2)
+            {
+                return 2;
+            }
+
+            int candidate = (value % 2 == 0) ? value + 1 : value;
+
+            while (!IsPrime(candidate))
+            {
+                candidate += 2;
+            }
+
+            return candidate;
+        }
+
+        internal static bool IsPrime(int value)
+        {
+            if (value < 2)
+            {
+                return false;
+            }
+
+            if ((value & 1) == 0)
+            {
+                return value == 2;
+            }
+
+            int limit = (int)Math.Sqrt(value);
+            for (int divisor = 3; divisor <= limit; divisor += 2)
+            {
+                if (value % divisor == 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static uint RaptorQRandomNext(uint seed, int index, uint modulus)
+    {
+        if (index < 0 || index > 255)
+        {
+            throw new ArgumentOutOfRangeException(nameof(index), index, "Index must be in [0, 255].");
+        }
+
+        if (modulus == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(modulus), modulus, "Modulus must be positive.");
+        }
+
+        uint offset = (uint)index & 0xFFu;
+        byte x0 = (byte)((seed + offset) & 0xFFu);
+        byte x1 = (byte)(((seed >> 8) + offset) & 0xFFu);
+        byte x2 = (byte)(((seed >> 16) + offset) & 0xFFu);
+        byte x3 = (byte)(((seed >> 24) + offset) & 0xFFu);
+
+        uint mixed = Rfc6330Tables.V0[x0] ^
+                      Rfc6330Tables.V1[x1] ^
+                      Rfc6330Tables.V2[x2] ^
+                      Rfc6330Tables.V3[x3];
+
+        return mixed % modulus;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void SymbolXor(Span<byte> destination, ReadOnlySpan<byte> source)
+    {
+        if (destination.Length != source.Length)
+        {
+            throw new ArgumentException("Destination and source spans must have identical lengths.", nameof(source));
+        }
+
+        int length = destination.Length;
+        if (Vector.IsHardwareAccelerated)
+        {
+            int vectorWidth = Vector<byte>.Count;
+            int lastVectorIndex = length - (length % vectorWidth);
+            int index = 0;
+
+            while (index < lastVectorIndex)
+            {
+                Span<byte> destinationVectorSlice = destination.Slice(index, vectorWidth);
+                ReadOnlySpan<byte> sourceVectorSlice = source.Slice(index, vectorWidth);
+                Vector<byte> destinationVector = new Vector<byte>(destinationVectorSlice);
+                Vector<byte> sourceVector = new Vector<byte>(sourceVectorSlice);
+                Vector<byte> resultVector = Vector.Xor(destinationVector, sourceVector);
+                resultVector.CopyTo(destinationVectorSlice);
+                index += vectorWidth;
+            }
+
+            while (index < length)
+            {
+                destination[index] = (byte)(destination[index] ^ source[index]);
+                index += 1;
+            }
+
+            return;
+        }
+
+        for (int index = 0; index < length; index += 1)
+        {
+            destination[index] = (byte)(destination[index] ^ source[index]);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void SymbolMultiply(Span<byte> destination, byte factor)
+    {
+        if (factor == 0)
+        {
+            destination.Clear();
+            return;
+        }
+
+        if (factor == 1)
+        {
+            return;
+        }
+
+        int length = destination.Length;
+        for (int index = 0; index < length; index += 1)
+        {
+            destination[index] = GaloisField256Multiply(destination[index], factor);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void MultiplyAdd(Span<byte> destination, ReadOnlySpan<byte> source, byte factor)
+    {
+        if (destination.Length != source.Length)
+        {
+            throw new ArgumentException("Destination and source spans must have identical lengths.", nameof(source));
+        }
+
+        if (factor == 0)
+        {
+            return;
+        }
+
+        if (factor == 1)
+        {
+            SymbolXor(destination, source);
+            return;
+        }
+
+        int length = destination.Length;
+        for (int index = 0; index < length; index += 1)
+        {
+            byte product = GaloisField256Multiply(source[index], factor);
+            destination[index] = (byte)(destination[index] ^ product);
+        }
+    }
+
+    internal readonly struct TupleData
+    {
+        internal TupleData(int degree, int a, int b, int extendedDegree, int extendedA, int extendedB)
+        {
+            Degree = degree;
+            A = a;
+            B = b;
+            ExtendedDegree = extendedDegree;
+            ExtendedA = extendedA;
+            ExtendedB = extendedB;
+        }
+
+        internal int Degree { get; }
+        internal int A { get; }
+        internal int B { get; }
+        internal int ExtendedDegree { get; }
+        internal int ExtendedA { get; }
+        internal int ExtendedB { get; }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static TupleData TupleGeneratorCreate(in RaptorQParameterSet parameters, uint encodingSymbolId)
+    {
+        const uint DegreeModulus = 1u << 20;
+
+        int jValue = parameters.J;
+        int aBase = 53591 + (jValue * 997);
+        if ((aBase & 1) == 0)
+        {
+            aBase += 1;
+        }
+
+        int bBase = 10267 * (jValue + 1);
+        uint yValue = (uint)(bBase + encodingSymbolId * aBase);
+
+        uint vValue = RaptorQRandomNext(yValue, 0, DegreeModulus);
+        int degree = DegreeDistributionSample(vValue, parameters.W);
+
+        int aValue = 1 + (int)RaptorQRandomNext(yValue, 1, (uint)(parameters.W - 1));
+        int bValue = (int)RaptorQRandomNext(yValue, 2, (uint)parameters.W);
+
+        int extendedDegree = degree < 4 ? 2 + (int)RaptorQRandomNext(encodingSymbolId, 3, 2) : 2;
+        int extendedA = 1 + (int)RaptorQRandomNext(encodingSymbolId, 4, (uint)(parameters.P1 - 1));
+        int extendedB = (int)RaptorQRandomNext(encodingSymbolId, 5, (uint)parameters.P1);
+
+        return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
+    }
+}

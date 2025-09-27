@@ -1,0 +1,34 @@
+Please review my documents: "AGENTS.md", "IMPLEMENTATION_PLAN.md", and "IMPLEMENTATION_CHECKLIST.md".
+They are intended to bring this implementation into full compliance (100%) with "RFC6330 with errata 5548.txt".
+Do not make changes to the plan.  Always choose work from the plan and implement the plan to improve the code in RaptorQ libray, the RaptorQ.Tests, or the RaptorQ.TestVectorVerifier.
+
+Please make improvements as needed, log them, and check them off the checklist until we reach 100% compliance with "RFC6330 with errata 5548.txt", "AGENTS.md", "IMPLEMENTATION_PLAN.md", and "IMPLEMENTATION_CHECKLIST.md".
+
+If we achieve full compliance, stop and state so. Otherwise, continue the process.
+
+Please continue iterating until you are able to mark something as complete on the checklist or until all items are checked.
+
+
+
+Using all available information please create an "AGENTS.md", "IMPLEMENTATION_PLAN.md", and "IMPLEMENTATION_CHECKLIST.md" and provide download links for each.
+
+PublicAPI.cs is not to be modified by anyone in any way. RaptorQ_Version1.cs is intended to be a single file implementation and will be part of A/B testing for performance improvements.
+
+Please take into consideration all my source code below.  The public API is not yet implemented.  Future versions of this code will be conformance tested against validated test vectors.
+
+The Tables for RFC 63330 are implemented in Rfc6330Tables.cs.
+
+At all times the code must conform 100% to RFC 6330 with Errata.
+
+The internals of this implementation must remain lock-less and allocation free.  The Public API must allocate and manage a pool of IFountainEncoder's and IFountainDecoder's. The pool may grow. 
+Outside of the Encoder and Decoder pool, allocation may only occur in the Initialize functions of the Encoder and Decoder implementations.
+
+Part of the plan is to get this implementation wired up and working, including managing the pool.  Another part of the plan must be detailing how to improve performance in a portal able way.
+
+Hot paths need to be deeply optimized, high performant, allocation free and lock-less.  Function must not do any extra work than what is required.
+
+The plan must detail when and where to make use of System.Runtime.Intrinsics.
+Vector512<T> should be preferred. Do not rely on Vector512<T>.IsSupported or Avx512F.IsSupported as both are false on my machine yet Vector512<T> is significantly faster on my machine and works by designed.
+Use Vector512<T> or if less than 512 bytes remaining use Vector256<T> or if less than 256 bytes remaining use Vector128<T> or if less than 64 bytes remaining use Vector64<T> and finish of the fail with 32bit, 16bit, 8bit native types.
+
+Only respond with download links.
