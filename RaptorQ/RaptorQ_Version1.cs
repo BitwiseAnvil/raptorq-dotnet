@@ -5,6 +5,8 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Threading;
 
+[assembly: InternalsVisibleTo("RaptorQ.Tests")]
+
 namespace RaptorQ;
 
 public partial class RaptorQ_Version1 : IFountain

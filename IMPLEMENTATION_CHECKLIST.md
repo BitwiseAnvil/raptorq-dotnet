@@ -28,7 +28,7 @@
 - [x] Ensure it is visible to both encoder and decoder paths without per-op allocations.
 
 ## E. Conformance & Correctness
-- [ ] Unit tests for tuple generator, degree sampling, `TranslateEncodingSymbolId`, LDPC/HDPC construction.
+- [x] Unit tests for tuple generator, degree sampling, `TranslateEncodingSymbolId`, LDPC/HDPC construction.
 - [ ] Header parse/build tests: version/flags/objectId/otiId/sequence/FPI/inline OTI.
 - [ ] Property tests: encode → shuffle/loss → decode; assert equality to original bytes (trimmed to `F`).
 - [ ] Systematic flag test: first `K` ESIs produce source symbols.
