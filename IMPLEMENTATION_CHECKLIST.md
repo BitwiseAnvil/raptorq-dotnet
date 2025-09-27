@@ -13,7 +13,7 @@
 - [x] `ReturnEncoder` enqueues without allocations.
 - [x] `RentDecoder` dequeues or creates `FountainDecoderV1`, then calls `Initialize(maxObjectBytes, options)`.
 - [x] `ReturnDecoder` calls `Reset()` then enqueues.
-- [ ] Multi‑thread soak test: rent/return under contention shows no data races or leaks.
+- [x] Multi‑thread soak test: rent/return under contention shows no data races or leaks.
 
 ## C. SIMD & Hot Paths
 - [ ] Introduce `Simd` helpers with **Vector512→256→128→64→32→16→8→4→2→1** walkdown and **no** `IsSupported` checks.
