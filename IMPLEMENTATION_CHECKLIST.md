@@ -26,14 +26,14 @@
 - [ ] Decoder states validated: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed`.
 
 ## E. **Runner (RaptorQ.Runner)** — Required Features
-- [ ] CLI: `--mode A|B`, `--packet-size 1280` (default), `--sizes 64k,128k,256k,512k,1024k`, `--runs`, `--warmup`, `--csv`.
-- [ ] Uses `IFountain` pool; no allocations inside DUT after `Initialize`.
-- [ ] **Encoding throughput** reported separately for **Systematic** (first `K`) and **Repair** (subsequent ESIs).  
-- [ ] **Decoding throughput** reported separately for **SystematicIngest** and **RepairIngest**; **Solve** time broken out.  
-- [ ] Throughput reported in **Payload Mbps** (primary) and optionally **Packet Mbps**.
-- [ ] Verifies **decoded bytes equal original** for each size/mode; failure aborts run.
-- [ ] Warm‑up iterations excluded; medians over `--runs` printed; CSV artifact written if requested.
-- [ ] Optional GC no‑GC region during timed loops; CPU pinning supported.
+- [x] CLI: `--mode A|B`, `--packet-size 1280` (default), `--sizes 64k,128k,256k,512k,1024k`, `--runs`, `--warmup`, `--csv`.
+- [x] Uses `IFountain` pool; no allocations inside DUT after `Initialize`.
+- [x] **Encoding throughput** reported separately for **Systematic** (first `K`) and **Repair** (subsequent ESIs).  
+- [x] **Decoding throughput** reported separately for **SystematicIngest** and **RepairIngest**; **Solve** time broken out.  
+- [x] Throughput reported in **Payload Mbps** (primary) and optionally **Packet Mbps**.
+- [x] Verifies **decoded bytes equal original** for each size/mode; failure aborts run.
+- [x] Warm‑up iterations excluded; medians over `--runs` printed; CSV artifact written if requested.
+- [x] Optional GC no‑GC region during timed loops; CPU pinning supported.
 
 ## F. Performance & A/B
 - [ ] Baseline **A** numbers captured; **B** meets or beats **A** on key kernels and end‑to‑end medians.
