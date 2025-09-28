@@ -13,7 +13,7 @@
 - [ ] Multi‑thread soak test shows no leaks/races; pool size behaves as expected.
 
 ## C. SIMD & hot paths
-- [ ] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
+- [x] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
 - [ ] `SymbolXor`, `MultiplyAdd`, `SymbolMultiply`, solver row ops use `Simd` helpers.
 - [ ] **GF(256) 64 KiB** multiply table built once and reused by encoder/decoder.
 - [x] nibble‑LUT shuffle path.
@@ -59,3 +59,6 @@
 - 2025-09-29 (assistant): Added regression tests comparing SIMD-enabled and scalar HDPC row generation and targeted multiply-in-place scenarios.
 
 - 2025-09-29 (assistant): Added nibble-LUT SIMD multiply path with vector walkdown and long-buffer regression tests.
+
+
+- 2025-09-30 (assistant): Extended SIMD multiply helpers with Vector64 stage, mirrored to V2, and reran release build/tests to confirm parity.

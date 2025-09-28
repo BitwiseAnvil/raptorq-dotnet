@@ -2209,6 +2209,14 @@ public partial class RaptorQ_Version2 : IFountain
                     var multiplied = MultiplyVector(srcVec, lowLut128, highLut128, nibbleMask128);
                     Vector128.StoreUnsafe(dstVec ^ multiplied, ref dstRef, (nuint)offset);
                 }
+
+                for (; offset <= length - Vector64<byte>.Count; offset += Vector64<byte>.Count)
+                {
+                    var srcVec = Vector64.LoadUnsafe(ref srcRef, (nuint)offset);
+                    var dstVec = Vector64.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var multiplied = MultiplyVector(srcVec, lowLut128, highLut128, nibbleMask128);
+                    Vector64.StoreUnsafe(dstVec ^ multiplied, ref dstRef, (nuint)offset);
+                }
             }
 
             for (; offset <= length - 8; offset += 8)
@@ -2340,6 +2348,13 @@ public partial class RaptorQ_Version2 : IFountain
                     var dstVec = Vector128.LoadUnsafe(ref dstRef, (nuint)offset);
                     var multiplied = MultiplyVector(dstVec, lowLut128, highLut128, nibbleMask128);
                     Vector128.StoreUnsafe(multiplied, ref dstRef, (nuint)offset);
+                }
+
+                for (; offset <= length - Vector64<byte>.Count; offset += Vector64<byte>.Count)
+                {
+                    var dstVec = Vector64.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var multiplied = MultiplyVector(dstVec, lowLut128, highLut128, nibbleMask128);
+                    Vector64.StoreUnsafe(multiplied, ref dstRef, (nuint)offset);
                 }
             }
 
@@ -2474,6 +2489,15 @@ public partial class RaptorQ_Version2 : IFountain
             var highProduct = Vector128.Shuffle(highLut, high);
             return lowProduct ^ highProduct;
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector64<byte> MultiplyVector(Vector64<byte> value, Vector128<byte> lowLut, Vector128<byte> highLut, Vector128<byte> mask)
+        {
+            var widened = Vector128.Create(value, Vector64<byte>.Zero);
+            var multiplied = MultiplyVector(widened, lowLut, highLut, mask);
+            return multiplied.GetLower();
+        }
+
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -2554,4 +2578,3 @@ public partial class RaptorQ_Version2 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
-
