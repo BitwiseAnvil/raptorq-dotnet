@@ -42,7 +42,7 @@
 ## G. Robustness
 - [x] Fuzz malformed headers & random payload sizes; decoder returns correct `DecodeAccept` codes; no crashes. 
 - [x] Dedup set sized >= 2xK'; no infinite loops in probing.
-- [ ] Max object sizing respected; `Initialize` throws on invalid params only. 
+- [x] Max object sizing respected; `Initialize` throws on invalid params only. 
 
 ## H. Documentation
 - [ ] `README.md` updated for public repo usage.
@@ -72,4 +72,6 @@
 
 - 2025-09-30 (assistant): Added decoder header fuzz tests covering randomized loss/mutation scenarios; Release test run now includes 58 passing cases.
 
+
+- 2025-09-30 (assistant): Enforced encoder/decoder maxObjectBytes guards and added initialization guard tests covering oversize inputs.
 

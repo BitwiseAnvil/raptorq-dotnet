@@ -124,6 +124,8 @@ public partial class RaptorQ_Version1 : IFountain
         private int _headerBytes;
         private int _T; // symbol size
         private bool _initialized;
+        private int _maxObjectBytes;
+        private int _maxSourceSymbols;
 
         // Preallocated work buffers sized for max F
         private byte[] _matrix = Array.Empty<byte>();            // L_max * L_max
@@ -157,11 +159,14 @@ public partial class RaptorQ_Version1 : IFountain
             if (_headerBytes < 2 + 4) throw new ArgumentException("Header too small; must include Version/Flags and FEC Payload ID.");
             _T = _packetSize - _headerBytes;
             if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
+            if (maxObjectBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
 
             EnsureGaloisFieldMultiplyTable();
 
             // Worst-case K for given max F with constant T
-            int K_max = checked((maxObjectBytes + _T - 1) / _T);
+            long maxBytesRounded = ((long)maxObjectBytes + _T - 1);
+            if (maxBytesRounded < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
+            int K_max = checked((int)(maxBytesRounded / _T));
             if (K_max < 2) K_max = 2; // enforce min supported
             var psMax = new RaptorQParameterSet(K_max);
             int L_max = psMax.L;
@@ -172,7 +177,10 @@ public partial class RaptorQ_Version1 : IFountain
             _rhs = new byte[checked(L_max * _T)];
             _intermediate = new byte[checked(L_max * _T)];
             _workspace = new int[checked(L_max * 2)];
-            _sourceStaging = new byte[checked(K_max * _T)];
+            _sourceStaging = new byte[checked((int)((long)K_max * _T))];
+
+            _maxObjectBytes = maxObjectBytes;
+            _maxSourceSymbols = K_max;
 
             _initialized = true;
         }
@@ -182,9 +190,18 @@ public partial class RaptorQ_Version1 : IFountain
             if (!_initialized) throw new InvalidOperationException("Initialize must be called first.");
             _objectId = objectId;
 
+            if ((uint)objectBytes.Length > (uint)_maxObjectBytes)
+            {
+                throw new ArgumentOutOfRangeException(nameof(objectBytes), objectBytes.Length, "Object exceeds maxObjectBytes configured during Initialize.");
+            }
+
             // Z=1 profile
             _K = checked((objectBytes.Length + _T - 1) / _T);
             if (_K < 2) _K = 2; // RFC tables expect at least 2
+            if (_K > _maxSourceSymbols)
+            {
+                throw new ArgumentOutOfRangeException(nameof(objectBytes), objectBytes.Length, "Object requires more symbols than permitted by maxObjectBytes.");
+            }
             _ps = new RaptorQParameterSet(_K);
             _KPrime = _ps.KPrime;
             _L = _ps.L;
@@ -331,6 +348,9 @@ public partial class RaptorQ_Version1 : IFountain
         private int _headerBytes;
         private int _T; // symbol size
         private bool _initialized;
+        private int _maxObjectBytes;
+        private int _maxSourceSymbols;
+        private int _maxKPrime;
 
         // Current object
         private uint _objectId;
@@ -371,11 +391,14 @@ public partial class RaptorQ_Version1 : IFountain
             if (_headerBytes < 2 + 4) throw new ArgumentException("Header too small; must include Version/Flags and FEC Payload ID.");
             _T = _packetSize - _headerBytes;
             if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
+            if (maxObjectBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
 
             EnsureGaloisFieldMultiplyTable();
 
             // Worst-case K for given max F
-            int K_max = checked((maxObjectBytes + _T - 1) / _T);
+            long maxBytesRounded = ((long)maxObjectBytes + _T - 1);
+            if (maxBytesRounded < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
+            int K_max = checked((int)(maxBytesRounded / _T));
             if (K_max < 2) K_max = 2;
             var psMax = new RaptorQParameterSet(K_max);
             int L_max = psMax.L;
@@ -385,7 +408,7 @@ public partial class RaptorQ_Version1 : IFountain
             _rhs = new byte[checked(L_max * _T)];
             _intermediate = new byte[checked(L_max * _T)];
             _workspace = new int[checked(L_max * 2)];
-            _recvSymbols = new byte[checked(KPrime_max * _T)];
+            _recvSymbols = new byte[checked((int)((long)KPrime_max * _T))];
             _recvIds = new int[KPrime_max];
 
             // Dedup set sized to >= 2*KPrime_max (power-of-two)
@@ -395,8 +418,12 @@ public partial class RaptorQ_Version1 : IFountain
             for (int i = 0; i < setSize; i++) _esiSet[i] = -1;
             _esiMask = setSize - 1;
 
-            int decodedCapacity = checked(K_max * _T);
+            int decodedCapacity = checked((int)((long)K_max * _T));
             _decodedObject = new byte[decodedCapacity];
+
+            _maxObjectBytes = maxObjectBytes;
+            _maxSourceSymbols = K_max;
+            _maxKPrime = KPrime_max;
 
             _initialized = true;
             Reset();
@@ -410,10 +437,22 @@ public partial class RaptorQ_Version1 : IFountain
             _desc = descriptor;
             if (descriptor.SourceBlocks != 1) throw new NotSupportedException("This decoder implementation supports Z=1 only.");
             if (descriptor.SymbolSize != _T) throw new InvalidOperationException("Descriptor symbol size does not match configured PacketSize/header.");
+            if (descriptor.ObjectLength > (uint)_maxObjectBytes)
+            {
+                throw new ArgumentOutOfRangeException(nameof(descriptor), "Descriptor exceeds maxObjectBytes configured during Initialize.");
+            }
             _K = checked((int)((descriptor.ObjectLength + descriptor.SymbolSize - 1) / descriptor.SymbolSize));
             if (_K < 2) _K = 2;
+            if (_K > _maxSourceSymbols)
+            {
+                throw new ArgumentOutOfRangeException(nameof(descriptor), "Descriptor requires more symbols than configured capacity.");
+            }
             _ps = new RaptorQParameterSet(_K);
             _KPrime = _ps.KPrime;
+            if (_KPrime > _maxKPrime)
+            {
+                throw new ArgumentOutOfRangeException(nameof(descriptor), "Descriptor exceeds decoder capacity.");
+            }
             _L = _ps.L;
             _haveDescriptor = true;
             _replaceBase = _K < _KPrime ? _K : 0;
@@ -463,6 +502,7 @@ public partial class RaptorQ_Version1 : IFountain
                         uint computedOtiId = Crc32CComputeForOti(F, T, Z, Al);
                         // sanity checks
                         if (T != _T) { info = default; return DecodeAccept.IgnoredBadHeader; }
+                        if (F > (uint)_maxObjectBytes) { info = default; return DecodeAccept.IgnoredBadHeader; }
                         // Start object implicitly
                         var desc = new FountainDescriptor(F, T, Z, Al, (flags & FountainHeaderFlags.Systematic) != 0, computedOtiId);
                         BeginObject(objectId, in desc);
