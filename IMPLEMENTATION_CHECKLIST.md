@@ -41,7 +41,7 @@
 - [ ] Disasm review shows expected vector lowering for 512/256/128/64.
 
 ## G. Robustness
-- [ ] Fuzz malformed headers & random payload sizes; decoder does not crash; returns correct `DecodeAccept` codes.
+- [x] Fuzz malformed headers & random payload sizes; decoder does not crash; returns correct `DecodeAccept` codes.
 - [x] Dedup set sized ≥ 2×K′; no infinite loops in probing.
 - [ ] Max object sizing respected; `Initialize` throws on invalid params only.
 
@@ -56,3 +56,4 @@
 - **Payload Mbps** = `(payloadBytes / seconds) * 8 / 1_000_000`.  
 - **Packet Mbps**  = `((payloadBytes + headerBytesPerPacket * packetCount) / seconds) * 8 / 1_000_000`.  
 - Report medians over `--runs`. Warm‑ups (`--warmup`) are not included in statistics.
+

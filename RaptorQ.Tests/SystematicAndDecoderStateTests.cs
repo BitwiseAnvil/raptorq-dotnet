@@ -186,6 +186,107 @@ public sealed class SystematicAndDecoderStateTests
         }
     }
 
+    [Fact]
+    public void DecoderCompletesWithAdditionalRepairs()
+    {
+        var layout = new FountainHeaderLayout(
+            version: 1,
+            includeObjectId: true,
+            includeOtiId: true,
+            includeSequence: true,
+            fpiIsRfc32: true,
+            otiInlineBytes: 8);
+
+        var encoderOptions = new FountainEncoderOptions(
+            packetSize: 1280,
+            headerLayout: layout,
+            emitOtiInBand: true,
+            otiRepeatCount: 1,
+            deterministicSchedule: true,
+            randomSeed: 0xBEEFCAFEUL);
+
+        var decoderOptions = new FountainDecoderOptions(
+            packetSize: 1280,
+            headerLayout: layout,
+            requireOtiOutOfBand: false);
+
+        int objectBytes = 64 * 1024;
+        byte[] source = new byte[objectBytes];
+        FillDeterministic(source);
+
+        var fountain = new RaptorQ_Version1();
+        const uint objectId = 0x44556677U;
+
+        IFountainEncoder encoder = fountain.RentEncoder(objectBytes, encoderOptions);
+        try
+        {
+            FountainDescriptor descriptor = encoder.BeginObject(objectId, source);
+            int packetSize = encoderOptions.PacketSize;
+            int symbolSize = descriptor.SymbolSize;
+            int k = Math.Max(2, (objectBytes + symbolSize - 1) / symbolSize);
+            int repairBudget = checked(k * 2);
+
+            byte[] systematicPackets = new byte[checked(k * packetSize)];
+            byte[] repairPackets = new byte[checked(repairBudget * packetSize)];
+
+            for (int i = 0; i < k; i++)
+            {
+                Span<byte> destination = systematicPackets.AsSpan(i * packetSize, packetSize);
+                Assert.True(encoder.TryWriteNextPacket(destination, out _));
+            }
+
+            for (int i = 0; i < repairBudget; i++)
+            {
+                Span<byte> destination = repairPackets.AsSpan(i * packetSize, packetSize);
+                Assert.True(encoder.TryWriteNextPacket(destination, out _));
+            }
+
+            IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+            try
+            {
+                decoder.BeginObject(objectId, descriptor);
+
+                for (int i = 0; i < k; i++)
+                {
+                    ReadOnlySpan<byte> packet = new ReadOnlySpan<byte>(systematicPackets, i * packetSize, packetSize);
+                    DecodeAccept accept = decoder.Ingest(packet, out _);
+                    Assert.True(accept == DecodeAccept.Accepted || accept == DecodeAccept.Completed);
+                }
+
+                bool completed = decoder.IsComplete;
+                DecodeAccept lastAccept = DecodeAccept.Accepted;
+                int repairsConsumed = 0;
+
+                for (int i = 0; i < repairBudget && !completed; i++)
+                {
+                    ReadOnlySpan<byte> packet = new ReadOnlySpan<byte>(repairPackets, i * packetSize, packetSize);
+                    lastAccept = decoder.Ingest(packet, out _);
+                    repairsConsumed = i + 1;
+                    if (lastAccept == DecodeAccept.Completed)
+                    {
+                        completed = true;
+                    }
+                }
+
+                Assert.True(completed, $"Decoder did not complete after {repairsConsumed} repair packets.");
+                Assert.Equal(DecodeAccept.Completed, lastAccept);
+
+                ReadOnlySpan<byte> recovered = decoder.GetObjectSpan();
+                int objectLength = checked((int)descriptor.ObjectLength);
+                Assert.True(recovered.Length >= objectLength);
+                Assert.True(recovered.Slice(0, objectLength).SequenceEqual(source.AsSpan(0, objectLength)));
+            }
+            finally
+            {
+                fountain.ReturnDecoder(decoder);
+            }
+        }
+        finally
+        {
+            fountain.ReturnEncoder(encoder);
+        }
+    }
+
     private static void FillDeterministic(Span<byte> buffer)
     {
         for (int i = 0; i < buffer.Length; i++)

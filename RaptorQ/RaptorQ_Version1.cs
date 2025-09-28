@@ -366,6 +366,8 @@ public partial class RaptorQ_Version1 : IFountain
         private byte[] _recvSymbols = Array.Empty<byte>();       // K'_max * T
         private int[] _recvIds = Array.Empty<int>();             // K'_max internal ids
         private int _recvCount;
+        private int _replaceBase;
+        private int _nextReplaceIndex;
 
         private int[] _esiSet = Array.Empty<int>();              // open-addressing set for dedup (stores ESI 24-bit)
         private int _esiMask;                                    // length-1 (power of two minus one)
@@ -431,6 +433,9 @@ public partial class RaptorQ_Version1 : IFountain
             _KPrime = _ps.KPrime;
             _L = _ps.L;
             _haveDescriptor = true;
+            _replaceBase = _K < _KPrime ? _K : 0;
+            if (_replaceBase >= _KPrime) _replaceBase = 0;
+            _nextReplaceIndex = _replaceBase;
         }
 
         public DecodeAccept Ingest(ReadOnlySpan<byte> packet, out FountainPacketInfo info)
@@ -505,28 +510,56 @@ public partial class RaptorQ_Version1 : IFountain
             if (!InsertEsi((int)uesi)) return DecodeAccept.Duplicate;
 
             // Accept symbol if we still need more for a solve attempt
+            bool attemptSolve = false;
+            int symbolId = TranslateEncodingSymbolId(in _ps, esi);
+            ReadOnlySpan<byte> payload = packet.Slice(_headerBytes, _T);
+
             if (_recvCount < _KPrime)
             {
                 // Copy payload into contiguous buffer
                 var dstSym = new Span<byte>(_recvSymbols, _recvCount * _T, _T);
-                Simd.Copy(dstSym, packet.Slice(_headerBytes, _T));
-                _recvIds[_recvCount] = TranslateEncodingSymbolId(in _ps, esi);
+                Simd.Copy(dstSym, payload);
+                _recvIds[_recvCount] = symbolId;
                 _recvCount++;
+
+                if (_recvCount == _KPrime)
+                {
+                    if (_replaceBase >= _KPrime) _replaceBase = 0;
+                    _nextReplaceIndex = _replaceBase;
+                    attemptSolve = true;
+                }
             }
-            else
+            else if (_KPrime > 0)
             {
-                // We already have K' symbols; simple policy: ignore extra (could implement replacement)
+                int index = _nextReplaceIndex;
+                if ((uint)index >= (uint)_KPrime)
+                {
+                    index %= _KPrime;
+                    _nextReplaceIndex = index;
+                }
+
+                var dstSym = new Span<byte>(_recvSymbols, index * _T, _T);
+                Simd.Copy(dstSym, payload);
+                _recvIds[index] = symbolId;
+
+                int next = index + 1;
+                if (next >= _KPrime)
+                {
+                    next = _replaceBase;
+                    if (next >= _KPrime)
+                    {
+                        next = 0;
+                    }
+                }
+
+                _nextReplaceIndex = next;
+                attemptSolve = true;
             }
 
-            if (_recvCount == _KPrime)
+            if (attemptSolve && TryDecode())
             {
-                if (TryDecode())
-                {
-                    _complete = true;
-                    return DecodeAccept.Completed;
-                }
-                // If solve failed, we could keep collecting more symbols and attempt with a different subset.
-                // For now, keep the first K' and ignore extras (rarely fails in practice).
+                _complete = true;
+                return DecodeAccept.Completed;
             }
 
             return DecodeAccept.Accepted;
@@ -555,6 +588,8 @@ public partial class RaptorQ_Version1 : IFountain
             _haveDescriptor = false;
             _complete = false;
             _recvCount = 0;
+            _replaceBase = 0;
+            _nextReplaceIndex = 0;
             for (int i = 0; i < _esiSet.Length; i++) _esiSet[i] = -1;
             _decodedLength = 0;
         }
