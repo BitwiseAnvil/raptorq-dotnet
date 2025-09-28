@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -345,7 +346,7 @@ internal static class PerfHarness
             return false;
         }
 
-        PrintHeader();
+        var scenarioSummaries = new List<ScenarioSummary>();
 
         uint objectIdSeed = 0x5A17B1D1u;
         foreach (int size in options.Sizes)
@@ -357,18 +358,117 @@ internal static class PerfHarness
             }
 
             uint objectId = unchecked(objectIdSeed++);
-            if (!RunScenario(fountain, encoderOptions, decoderOptions, options, symbolSize, size, objectId, csvWriter))
+            if (!RunScenario(fountain, encoderOptions, decoderOptions, options, symbolSize, size, objectId, scenarioSummaries, csvWriter))
             {
                 csvWriter?.Dispose();
                 return false;
             }
         }
 
+        PrintMatrix(scenarioSummaries, options, symbolSize);
+
         csvWriter?.Dispose();
         return true;
     }
 
-    private static bool RunScenario(RaptorQ_Version1 fountain, in FountainEncoderOptions encoderOptions, in FountainDecoderOptions decoderOptions, in Program.RunnerOptions options, int symbolSize, int objectBytes, uint objectId, CsvWriter? csv)
+    private static void PrintMatrix(IReadOnlyList<ScenarioSummary> summaries, in Program.RunnerOptions options, int symbolSize)
+    {
+        if (summaries.Count == 0)
+        {
+            Console.WriteLine("No performance data collected.");
+            return;
+        }
+
+        var ordered = summaries.OrderBy(s => s.SizeKiB).ToArray();
+        string[] headers = new string[ordered.Length + 1];
+        headers[0] = "Phase";
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            headers[i + 1] = $"{ordered[i].SizeKiB} KiB";
+        }
+
+        var rows = new (string Title, Func<ScenarioSummary, double> Selector)[]
+        {
+            ("Encode Source (Mbps)", s => s.EncodeSourceMbps),
+            ("Decode Source (Mbps)", s => s.DecodeSourceMbps),
+            ("Encode Repair (Mbps)", s => s.EncodeRepairMbps),
+            ("Decode Repair (Mbps)", s => s.DecodeRepairMbps),
+        };
+
+        int[] widths = new int[headers.Length];
+        for (int i = 0; i < headers.Length; i++)
+        {
+            widths[i] = headers[i].Length;
+        }
+
+        foreach (var row in rows)
+        {
+            widths[0] = Math.Max(widths[0], row.Title.Length);
+            for (int i = 0; i < ordered.Length; i++)
+            {
+                string cell = FormatResult(row.Selector(ordered[i]));
+                widths[i + 1] = Math.Max(widths[i + 1], cell.Length);
+            }
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"Mode: {ModeToken(options.Mode)} | PacketSize: {options.PacketSize} bytes | SymbolSize: {symbolSize} bytes");
+        Console.WriteLine($"Runs: {options.Runs} | Warmup: {options.Warmup}");
+        Console.WriteLine();
+
+        string headerLine = FormatCell(headers[0], widths[0], leftAlign: true);
+        for (int i = 1; i < headers.Length; i++)
+        {
+            headerLine += " | " + FormatCell(headers[i], widths[i], leftAlign: false);
+        }
+        Console.WriteLine(headerLine);
+        Console.WriteLine(new string('-', headerLine.Length));
+
+        foreach (var row in rows)
+        {
+            string line = FormatCell(row.Title, widths[0], leftAlign: true);
+            for (int i = 0; i < ordered.Length; i++)
+            {
+                string cell = FormatResult(row.Selector(ordered[i]));
+                line += " | " + FormatCell(cell, widths[i + 1], leftAlign: false);
+            }
+
+            Console.WriteLine(line);
+        }
+
+        Console.WriteLine();
+    }
+
+    private static string FormatCell(string text, int width, bool leftAlign)
+    {
+        if (text.Length >= width)
+        {
+            return text;
+        }
+
+        return leftAlign ? text.PadRight(width) : text.PadLeft(width);
+    }
+
+    private static string FormatResult(double value)
+    {
+        if (!double.IsFinite(value) || value <= 0)
+        {
+            return "--";
+        }
+
+        if (value >= 1000)
+        {
+            return value.ToString("F0", CultureInfo.InvariantCulture);
+        }
+
+        if (value >= 100)
+        {
+            return value.ToString("F1", CultureInfo.InvariantCulture);
+        }
+
+        return value.ToString("F2", CultureInfo.InvariantCulture);
+    }
+    private static bool RunScenario(RaptorQ_Version1 fountain, in FountainEncoderOptions encoderOptions, in FountainDecoderOptions decoderOptions, in Program.RunnerOptions options, int symbolSize, int objectBytes, uint objectId, List<ScenarioSummary> summaries, CsvWriter? csv)
     {
         int sizeKiB = objectBytes / 1024;
         int maxObjectBytes = objectBytes;
@@ -518,12 +618,31 @@ internal static class PerfHarness
             }
         }
 
+        var phaseResults = new Dictionary<string, ResultRow>(PhaseOrder.Length, StringComparer.Ordinal);
         foreach (string phase in PhaseOrder)
         {
-            ResultRow row = phaseMap[phase].BuildResult(ModeToken(options.Mode), sizeKiB, symbolSize);
-            PrintRow(row);
+            PhaseAccumulator accumulator = phaseMap[phase];
+            ResultRow row = accumulator.BuildResult(ModeToken(options.Mode), sizeKiB, symbolSize);
+            phaseResults[phase] = row;
             csv?.WriteRow(row);
         }
+
+        double encodeSourceMbps = phaseResults["Encode.Systematic"].PayloadMbps;
+        double encodeRepairMbps = phaseResults["Encode.Repair"].PayloadMbps;
+
+        double decodeSourceBytes = phaseResults["Decode.SystematicIngest"].Bytes;
+        double decodeSourceSeconds = phaseMap["Decode.SystematicIngest"].MedianElapsedSeconds;
+        double decodeSourceMbps = decodeSourceBytes <= 0 || decodeSourceSeconds <= 0
+            ? 0
+            : (decodeSourceBytes * 8.0) / (decodeSourceSeconds * 1_000_000.0);
+
+        double decodeRepairBytes = phaseResults["Decode.RepairIngest"].Bytes;
+        double decodeRepairSeconds = phaseMap["Decode.RepairIngest"].MedianElapsedSeconds + phaseMap["Decode.Solve"].MedianElapsedSeconds;
+        double decodeRepairMbps = decodeRepairBytes <= 0 || decodeRepairSeconds <= 0
+            ? 0
+            : (decodeRepairBytes * 8.0) / (decodeRepairSeconds * 1_000_000.0);
+
+        summaries.Add(new ScenarioSummary(sizeKiB, symbolSize, encodeSourceMbps, decodeSourceMbps, encodeRepairMbps, decodeRepairMbps));
 
         return true;
     }
@@ -568,83 +687,6 @@ internal static class PerfHarness
         {
             buffer[i] = unchecked((byte)(i * 1315423911 + 0x5A));
         }
-    }
-
-    private static void PrintHeader()
-    {
-        // Add a single space between columns so adjacent numeric fields don't appear concatenated.
-        Console.WriteLine(
-            $"{Format("Mode", 6)} " +
-            $"{Format("SizeKiB", 10)} " +
-            $"{Format("SymbolSize", 12)} " +
-            $"{Format("Phase", 24)} " +
-            $"{Format("Packets", 12)} " +
-            $"{Format("Bytes", 14)} " +
-            $"{Format("Payload_Mbps", 18)} " +
-            $"{Format("Packet_Mbps", 18)} " +
-            $"{Format("Median_ns_per_packet", 24)}");
-    }
-
-    private static void PrintRow(in ResultRow row)
-    {
-        // Use one space between columns and right-align numeric values.
-        Console.WriteLine(
-            $"{Format(row.Mode, 6)} " +
-            $"{FormatNumber(row.SizeKiB, 10)} " +
-            $"{FormatNumber(row.SymbolSize, 12)} " +
-            $"{Format(row.Phase, 24)} " +
-            $"{FormatNumber(row.Packets, 12)} " +
-            $"{FormatNumber(row.Bytes, 14)} " +
-            $"{FormatFloat(row.PayloadMbps, 18, 3)} " +
-            $"{FormatFloat(row.PacketMbps, 18, 3)} " +
-            $"{FormatFloat(row.NsPerPacket, 24, 3)}");
-    }
-
-    private static string Format(object value, int width)
-    {
-        string text = value.ToString() ?? string.Empty;
-        if (text.Length >= width)
-        {
-            return text;
-        }
-
-        return text.PadRight(width);
-    }
-
-    private static string FormatNumber(double value, int width)
-    {
-        string text;
-        double rounded = Math.Round(value);
-        if (Math.Abs(value - rounded) < 0.0001d)
-        {
-            text = ((long)rounded).ToString(CultureInfo.InvariantCulture);
-        }
-        else
-        {
-            text = value.ToString("F2", CultureInfo.InvariantCulture);
-        }
-
-        if (text.Length >= width)
-        {
-            return text;
-        }
-
-        return text.PadLeft(width);
-    }
-
-    private static string FormatFloat(double value, int width, int decimals = 3)
-    {
-        string text = value.ToString("F" + decimals, CultureInfo.InvariantCulture);
-        if (text.Length >= width)
-        {
-            return text;
-        }
-        return text.PadLeft(width);
-    }
-
-    private static void PrintRow(ResultRow row)
-    {
-        PrintRow(in row);
     }
 
     private sealed class CsvWriter : IDisposable
@@ -694,6 +736,14 @@ internal static class PerfHarness
         double PacketMbps,
         double NsPerPacket);
 
+    private readonly record struct ScenarioSummary(
+        int SizeKiB,
+        int SymbolSize,
+        double EncodeSourceMbps,
+        double DecodeSourceMbps,
+        double EncodeRepairMbps,
+        double DecodeRepairMbps);
+
     private sealed class PhaseAccumulator
     {
         private readonly List<double> _packets = new();
@@ -702,6 +752,7 @@ internal static class PerfHarness
         private readonly List<double> _payloadMbps = new();
         private readonly List<double> _packetMbps = new();
         private readonly List<double> _nsPerPacket = new();
+        private readonly List<double> _elapsedSeconds = new();
 
         public PhaseAccumulator(string phase)
         {
@@ -732,6 +783,7 @@ internal static class PerfHarness
             _payloadMbps.Add(payloadBytes <= 0 ? 0 : (payloadBytes * 8.0) / elapsedSeconds / 1_000_000.0);
             _packetMbps.Add(packetBytes <= 0 ? 0 : (packetBytes * 8.0) / elapsedSeconds / 1_000_000.0);
             _nsPerPacket.Add((elapsedSeconds * 1_000_000_000.0) / safePackets);
+            _elapsedSeconds.Add(elapsedSeconds);
         }
 
         public ResultRow BuildResult(string mode, int sizeKiB, int symbolSize)
@@ -747,6 +799,8 @@ internal static class PerfHarness
                 Median(_packetMbps),
                 Median(_nsPerPacket));
         }
+
+        public double MedianElapsedSeconds => Median(_elapsedSeconds);
 
         private static double Median(List<double> values)
         {

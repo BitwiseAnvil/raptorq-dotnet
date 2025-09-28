@@ -114,14 +114,12 @@
 ### 11) **Runner & Telemetry Agent (RTA)** ★
 **Goal**: Deliver **`RaptorQ.Runner` console** that measures throughput at **PacketSize = 1280 bytes** across message sizes **64 KiB, 128 KiB, 256 KiB, 512 KiB, 1024 KiB** with **A/B** perf testing.  
 **Must**:
-- Print **separate throughput (Mbps)** for **Encoding vs Decoding** and **Systematic vs Repair** symbols.  
+- Render a payload-throughput matrix (columns = message sizes; rows = Encode Source, Decode Source, Encode Repair, Decode Repair) summarizing medians from measured runs.  
 - Validate **decoded == original** (byte‑wise) for every run.  
-- Show both **Payload Mbps** (symbol bytes only) and optional **Packet Mbps** (header+payload).  
+- Persist full per-phase metrics (packets, bytes, Payload_Mbps, Packet_Mbps, Median_ns_per_packet) to CSV for A/B analysis.  
 - Support toggles: `--mode A|B`, `--sizes 64k,128k,...`, `--packet-size 1280` (default), `--runs 5`, `--warmup 1`, `--csv out.csv`.  
 - Use `IFountain` pool; **no allocations** in DUT after `Initialize`.  
 - Timing: use `Stopwatch.GetTimestamp()`; warm‑up; pin thread; disable GC via `GC.TryStartNoGCRegion` during timed sections.  
-- Output: table with columns: `Mode, SizeKiB, SymbolSize, Phase, Packets, Bytes, Payload_Mbps, Packet_Mbps, Median_ns_per_packet`.  
-- Phases: `Encode.Systematic`, `Encode.Repair`, `Decode.SystematicIngest`, `Decode.RepairIngest`, `Decode.Solve`.
 
 **A/B Experiment design**:
 - **A** = current portable table‑mul path.  
@@ -149,7 +147,7 @@
 2. Zero allocations after `Initialize` (ZLA).  
 3. Lock‑less encode/decode (ZLA + code review).  
 4. Pool correctness under concurrency (PPA).  
-5. Runner prints required **A/B** throughput breakdowns; decode==encode source (RTA).  
+5. Runner prints source/repair encode/decode throughput matrix with decode==encode source verification (RTA).  
 6. B ≥ A on median for at least one hot path without regressions elsewhere (ABA).  
 7. Full test suite passes.
 ---

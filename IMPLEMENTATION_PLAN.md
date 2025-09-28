@@ -1,6 +1,6 @@
 # IMPLEMENTATION_PLAN.md
 
-> **Scope**: Wire up `RaptorQ_Version1` as the `IFountain` implementation with a growable pool, keep internals lock‑less & allocation‑free after `Initialize`, and deliver a **portable, Vector512‑first** optimization plan for hot paths. Produce a **`RaptorQ.Runner` console** that measures A/B throughput at **PacketSize = 1280 bytes** for message sizes **64k, 128k, 256k, 512k, 1024k**, outputting **separate encode/decode** and **systematic/repair** metrics. `PublicAPI.cs` and `Rfc6330Tables.cs` remain unmodified.
+> **Scope**: Wire up `RaptorQ_Version1` as the `IFountain` implementation with a growable pool, keep internals lock‑less & allocation‑free after `Initialize`, and deliver a **portable, Vector512‑first** optimization plan for hot paths. Produce a **`RaptorQ.Runner` console** that measures A/B throughput at **PacketSize = 1280 bytes** for message sizes **64k, 128k, 256k, 512k, 1024k**, emitting a **payload-throughput matrix** with message sizes as columns and encode/decode (source/repair) totals as rows. `PublicAPI.cs` and `Rfc6330Tables.cs` remain unmodified.
 
 ---
 
@@ -90,11 +90,8 @@ For each message size `M` and perf mode `{A,B}`:
    - Compare `decoder.GetObjectSpan()` to `srcBytes.AsSpan(0, F)` and report mismatch (abort).
 
 ### 3.6 Output
-- Console table per size with rows:
-  - `Encode.Systematic`, `Encode.Repair`, `Decode.SystematicIngest`, `Decode.RepairIngest`, `Decode.Solve`.  
-- Columns:
-  - `Mode, SizeKiB, PacketSize, SymbolSize, Phase, Packets, PayloadBytes, Payload_Mbps, Packet_Mbps, Median_ns_per_packet`.  
-- CSV mirrored if `--csv` provided.
+- Console matrix uses message sizes as columns and rows for `Encode Source (Mbps)`, `Decode Source (Mbps)`, `Encode Repair (Mbps)`, `Decode Repair (Mbps)`.
+- Payload Mbps medians populate the matrix; CSV retains per-phase data (`Mode, SizeKiB, SymbolSize, Phase, Packets, Bytes, Payload_Mbps, Packet_Mbps, Median_ns_per_packet`).
 
 ### 3.7 Object & Buffer Management
 - Pre‑allocate: source buffer `M` bytes; packet arrays `packets * packetSize`; id arrays; decoded buffer.  
