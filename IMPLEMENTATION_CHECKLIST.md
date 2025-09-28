@@ -46,8 +46,8 @@
 - [ ] Max object sizing respected; `Initialize` throws on invalid params only.
 
 ## H. Documentation
-- [ ] `README` updated with usage and guarantees.
-- [ ] This checklist and `AGENTS.md` / `IMPLEMENTATION_PLAN.md` included at repo root.
+- [x] `README` updated with usage and guarantees.
+- [x] This checklist and `AGENTS.md` / `IMPLEMENTATION_PLAN.md` included at repo root.
 
 ---
 
@@ -56,5 +56,3 @@
 - **Payload Mbps** = `(payloadBytes / seconds) * 8 / 1_000_000`.  
 - **Packet Mbps**  = `((payloadBytes + headerBytesPerPacket * packetCount) / seconds) * 8 / 1_000_000`.  
 - Report medians over `--runs`. Warm‑ups (`--warmup`) are not included in statistics.
-
-
