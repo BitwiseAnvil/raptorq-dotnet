@@ -19,17 +19,19 @@ public sealed class DecoderFuzzTests
             fpiIsRfc32: true,
             otiInlineBytes: 8);
 
-        var encoderOptions = new FountainEncoderOptions(
+        var encoderOptions = TestOptions.CreateEncoder(
+            maxObjectBytes: objectBytes,
             packetSize: 1280,
-            headerLayout: layout,
+            layout,
             emitOtiInBand: true,
             otiRepeatCount: 1,
             deterministicSchedule: true,
             randomSeed: 0xACE11111UL);
 
-        var decoderOptions = new FountainDecoderOptions(
+        var decoderOptions = TestOptions.CreateDecoder(
+            maxObjectBytes: objectBytes,
             packetSize: 1280,
-            headerLayout: layout,
+            layout,
             requireOtiOutOfBand: false);
 
         const uint ObjectId = 0xAABBCCDDu;
@@ -38,7 +40,7 @@ public sealed class DecoderFuzzTests
 
         var fountain = new RaptorQ_Version1();
 
-        IFountainEncoder encoder = fountain.RentEncoder(objectBytes, encoderOptions);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
         FountainDescriptor descriptor;
         int symbolSize;
         int packetCount;
@@ -64,7 +66,7 @@ public sealed class DecoderFuzzTests
             fountain.ReturnEncoder(encoder);
         }
 
-        IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+        IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
         try
         {
             decoder.BeginObject(ObjectId, descriptor);
@@ -232,3 +234,4 @@ public sealed class DecoderFuzzTests
         }
     }
 }
+

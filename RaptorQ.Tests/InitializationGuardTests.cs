@@ -9,18 +9,19 @@ public sealed class InitializationGuardTests
     {
         var layout = CreateDefaultLayout();
         int packetSize = 1280;
-        var encoderOptions = new FountainEncoderOptions(
-            packetSize: packetSize,
-            headerLayout: layout,
-            emitOtiInBand: true,
-            otiRepeatCount: 1,
-            deterministicSchedule: true);
-
         int maxObjectBytes = 4096;
         byte[] oversized = new byte[maxObjectBytes + 1];
 
         var fountain = new RaptorQ_Version1();
-        IFountainEncoder encoder = fountain.RentEncoder(maxObjectBytes, encoderOptions);
+        var encoderOptions = TestOptions.CreateEncoder(
+            maxObjectBytes: maxObjectBytes,
+            packetSize: packetSize,
+            layout,
+            emitOtiInBand: true,
+            otiRepeatCount: 1,
+            deterministicSchedule: true,
+            randomSeed: 0x1234UL);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
         try
         {
             var exception = Assert.Throws<ArgumentOutOfRangeException>(() => encoder.BeginObject(0x42u, oversized));
@@ -37,11 +38,14 @@ public sealed class InitializationGuardTests
     {
         var layout = CreateDefaultLayout();
         int packetSize = 1280;
-        var decoderOptions = new FountainDecoderOptions(packetSize, layout, requireOtiOutOfBand: true);
-
         int maxObjectBytes = 8192;
         var fountain = new RaptorQ_Version1();
-        IFountainDecoder decoder = fountain.RentDecoder(maxObjectBytes, decoderOptions);
+        var decoderOptions = TestOptions.CreateDecoder(
+            maxObjectBytes: maxObjectBytes,
+            packetSize: packetSize,
+            layout,
+            requireOtiOutOfBand: true);
+        IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
 
         try
         {
@@ -64,11 +68,14 @@ public sealed class InitializationGuardTests
     {
         var layout = CreateDefaultLayout();
         int packetSize = 1280;
-        var decoderOptions = new FountainDecoderOptions(packetSize, layout, requireOtiOutOfBand: false);
-
         int maxObjectBytes = 4096;
         var fountain = new RaptorQ_Version1();
-        IFountainDecoder decoder = fountain.RentDecoder(maxObjectBytes, decoderOptions);
+        var decoderOptions = TestOptions.CreateDecoder(
+            maxObjectBytes: maxObjectBytes,
+            packetSize: packetSize,
+            layout,
+            requireOtiOutOfBand: false);
+        IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
 
         try
         {
@@ -119,3 +126,4 @@ public sealed class InitializationGuardTests
             otiInlineBytes: 8);
     }
 }
+

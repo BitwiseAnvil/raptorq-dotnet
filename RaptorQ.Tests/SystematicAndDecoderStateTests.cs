@@ -5,6 +5,10 @@ public sealed class SystematicAndDecoderStateTests
     [Fact]
     public void SystematicPacketsMirrorSourceSymbols()
     {
+        int objectBytes = (64 * 1024) + 37;
+        byte[] source = new byte[objectBytes];
+        FillDeterministic(source);
+
         var layout = new FountainHeaderLayout(
             version: 1,
             includeObjectId: true,
@@ -13,23 +17,19 @@ public sealed class SystematicAndDecoderStateTests
             fpiIsRfc32: true,
             otiInlineBytes: 8);
 
-        var encoderOptions = new FountainEncoderOptions(
+        var encoderOptions = TestOptions.CreateEncoder(
+            maxObjectBytes: objectBytes,
             packetSize: 1280,
-            headerLayout: layout,
+            layout,
             emitOtiInBand: true,
             otiRepeatCount: 2,
             deterministicSchedule: true,
             randomSeed: 0xABCDEFUL);
 
-        // Choose an object length that forces the last symbol to be partially filled.
-        int objectBytes = (64 * 1024) + 37;
-        byte[] source = new byte[objectBytes];
-        FillDeterministic(source);
-
         var fountain = new RaptorQ_Version1();
         const uint objectId = 0x101u;
 
-        IFountainEncoder encoder = fountain.RentEncoder(objectBytes, encoderOptions);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
         try
         {
             FountainDescriptor descriptor = encoder.BeginObject(objectId, source);
@@ -79,22 +79,24 @@ public sealed class SystematicAndDecoderStateTests
             fpiIsRfc32: true,
             otiInlineBytes: 8);
 
-        var encoderOptions = new FountainEncoderOptions(
+        int objectBytes = 96 * 1024;
+        byte[] source = new byte[objectBytes];
+        FillDeterministic(source);
+
+        var encoderOptions = TestOptions.CreateEncoder(
+            maxObjectBytes: objectBytes,
             packetSize: 1280,
-            headerLayout: layout,
+            layout,
             emitOtiInBand: true,
             otiRepeatCount: 1,
             deterministicSchedule: true,
             randomSeed: 0x12345678UL);
 
-        var decoderOptions = new FountainDecoderOptions(
+        var decoderOptions = TestOptions.CreateDecoder(
+            maxObjectBytes: objectBytes,
             packetSize: 1280,
-            headerLayout: layout,
+            layout,
             requireOtiOutOfBand: false);
-
-        int objectBytes = 96 * 1024;
-        byte[] source = new byte[objectBytes];
-        FillDeterministic(source);
 
         const uint objectId = 0x222u;
         const uint wrongObjectId = 0x333u;
@@ -106,7 +108,7 @@ public sealed class SystematicAndDecoderStateTests
         byte[] packets;
         int packetCount;
 
-        IFountainEncoder encoder = fountain.RentEncoder(objectBytes, encoderOptions);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
         try
         {
             descriptor = encoder.BeginObject(objectId, source);
@@ -127,7 +129,7 @@ public sealed class SystematicAndDecoderStateTests
         }
 
         byte[] wrongPacket = new byte[packetSize];
-        IFountainEncoder wrongEncoder = fountain.RentEncoder(objectBytes, encoderOptions);
+        IFountainEncoder wrongEncoder = fountain.RentEncoder(in encoderOptions);
         try
         {
             wrongEncoder.BeginObject(wrongObjectId, source);
@@ -138,7 +140,7 @@ public sealed class SystematicAndDecoderStateTests
             fountain.ReturnEncoder(wrongEncoder);
         }
 
-        IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+        IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
         try
         {
             decoder.BeginObject(objectId, descriptor);
@@ -185,6 +187,10 @@ public sealed class SystematicAndDecoderStateTests
     [Fact]
     public void DecoderCompletesWithAdditionalRepairs()
     {
+        int objectBytes = 64 * 1024;
+        byte[] source = new byte[objectBytes];
+        FillDeterministic(source);
+
         var layout = new FountainHeaderLayout(
             version: 1,
             includeObjectId: true,
@@ -193,27 +199,25 @@ public sealed class SystematicAndDecoderStateTests
             fpiIsRfc32: true,
             otiInlineBytes: 8);
 
-        var encoderOptions = new FountainEncoderOptions(
+        var encoderOptions = TestOptions.CreateEncoder(
+            maxObjectBytes: objectBytes,
             packetSize: 1280,
-            headerLayout: layout,
+            layout,
             emitOtiInBand: true,
             otiRepeatCount: 1,
             deterministicSchedule: true,
             randomSeed: 0xBEEFCAFEUL);
 
-        var decoderOptions = new FountainDecoderOptions(
+        var decoderOptions = TestOptions.CreateDecoder(
+            maxObjectBytes: objectBytes,
             packetSize: 1280,
-            headerLayout: layout,
+            layout,
             requireOtiOutOfBand: false);
-
-        int objectBytes = 64 * 1024;
-        byte[] source = new byte[objectBytes];
-        FillDeterministic(source);
 
         var fountain = new RaptorQ_Version1();
         const uint objectId = 0x44556677U;
 
-        IFountainEncoder encoder = fountain.RentEncoder(objectBytes, encoderOptions);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
         try
         {
             FountainDescriptor descriptor = encoder.BeginObject(objectId, source);
@@ -237,7 +241,7 @@ public sealed class SystematicAndDecoderStateTests
                 Assert.True(encoder.TryWriteNextPacket(destination, out _));
             }
 
-            IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+            IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
             try
             {
                 decoder.BeginObject(objectId, descriptor);
@@ -291,3 +295,5 @@ public sealed class SystematicAndDecoderStateTests
         }
     }
 }
+
+

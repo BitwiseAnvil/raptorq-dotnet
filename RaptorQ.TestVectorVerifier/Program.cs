@@ -133,7 +133,7 @@ internal sealed class TestVectorVerifierApp
         var objectSpan = new ReadOnlySpan<byte>(_objectBytes, 0, objectLength);
 
         int packetSize = _layout.FixedHeaderBytes + header.SymbolSize;
-        var options = new FountainEncoderOptions(packetSize, _layout, emitOtiInBand: true, otiRepeatCount: 4, deterministicSchedule: true);
+        var options = new FountainOptions(objectLength, packetSize, _layout, emitOtiInBand: true, otiRepeatCount: 4, deterministicSchedule: true, randomSeed: 0x1234UL, requireOtiOutOfBand: false);
 
         IFountainEncoder? encoder = null;
 
@@ -141,7 +141,7 @@ internal sealed class TestVectorVerifierApp
         {
             if (success)
             {
-                encoder = _fountain.RentEncoder(objectLength, options);
+                encoder = _fountain.RentEncoder(in options);
                 var descriptor = encoder.BeginObject(ObjectId, objectSpan);
 
                 if (descriptor.SymbolSize != (ushort)header.SymbolSize)
@@ -885,3 +885,4 @@ internal sealed class TestVectorVerifierApp
     private readonly record struct VectorHeader(int SourceSymbolCount, int SymbolSize, int RepairSymbolCount);
     private readonly record struct VectorSymbolEntry(int LineNumber, int Esi, string Payload, bool IsHex);
 }
+

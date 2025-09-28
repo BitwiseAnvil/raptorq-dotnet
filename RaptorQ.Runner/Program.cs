@@ -133,9 +133,6 @@ namespace RaptorQ.Runner
                 csvWriter = new CsvWriter(options.CsvPath);
 
                 var scenarioSummaries = new List<ScenarioSummary>();
-                var encoderOptions = new FountainEncoderOptions(options.PacketSize, layout, emitOtiInBand: true, otiRepeatCount: 1, deterministicSchedule: true, randomSeed: 0x1234UL);
-                var decoderOptions = new FountainDecoderOptions(options.PacketSize, layout, requireOtiOutOfBand: false);
-
                 uint objectIdSeed = 0x5A17B1D1u;
                 foreach (RunnerEngine engine in engines)
                 {
@@ -150,7 +147,7 @@ namespace RaptorQ.Runner
                         }
 
                         uint objectId = unchecked(objectIdSeed++);
-                        if (!RunScenario(engine.Version, engine.Fountain, encoderOptions, decoderOptions, options, symbolSize, size, objectId, scenarioSummaries, csvWriter))
+                        if (!RunScenario(engine.Version, engine.Fountain, layout, options, symbolSize, size, objectId, scenarioSummaries, csvWriter))
                         {
                             return false;
                         }
@@ -312,14 +309,14 @@ namespace RaptorQ.Runner
         private static bool RunScenario(
             string version,
             IFountain fountain,
-            in FountainEncoderOptions encoderOptions,
-            in FountainDecoderOptions decoderOptions,
+            in FountainHeaderLayout layout,
             in RunnerOptions options,
             int symbolSize,
             int objectBytes,
             uint objectId,
             List<ScenarioSummary> summaries,
             CsvWriter? csv)
+
         {
             int sizeKiB = objectBytes / 1024;
             int sourceLength = objectBytes;
@@ -331,6 +328,27 @@ namespace RaptorQ.Runner
 
             int repairCount = kPrime;
             int totalIterations = options.Warmup + options.Runs;
+
+            var encoderOptions = new FountainOptions(
+                maxObjectBytes: objectBytes,
+                packetSize: options.PacketSize,
+                headerLayout: layout,
+                emitOtiInBand: true,
+                otiRepeatCount: 1,
+                deterministicSchedule: true,
+                randomSeed: 0x1234UL,
+                requireOtiOutOfBand: false);
+
+            var decoderOptions = new FountainOptions(
+                maxObjectBytes: objectBytes,
+                packetSize: options.PacketSize,
+                headerLayout: layout,
+                emitOtiInBand: true,
+                otiRepeatCount: 1,
+                deterministicSchedule: true,
+                randomSeed: 0x1234UL,
+                requireOtiOutOfBand: false);
+
 
             byte[] srcBuffer = new byte[sourceLength];
             FillDeterministic(srcBuffer);
@@ -377,7 +395,7 @@ namespace RaptorQ.Runner
                     }
 
                     // --------- ENCODE ---------
-                    IFountainEncoder encoder = fountain.RentEncoder(objectBytes, encoderOptions);
+                    IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
                     FountainDescriptor descriptor;
                     try
                     {
@@ -408,7 +426,7 @@ namespace RaptorQ.Runner
 
                     // --------- DECODE (Source-only): ingest K sources, then reconstruct directly ---------
                     {
-                        IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+                        IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
                         try
                         {
                             decoder.BeginObject(objectId, descriptor);
@@ -465,7 +483,7 @@ namespace RaptorQ.Runner
 
                     // --------- DECODE (Repair-only): ingest only repairs (typically K′), solve inside Ingest ---------
                     {
-                        IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+                        IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
                         try
                         {
                             decoder.BeginObject(objectId, descriptor);
@@ -828,3 +846,6 @@ namespace RaptorQ.Runner
         }
     }
 }
+
+
+

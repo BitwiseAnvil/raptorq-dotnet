@@ -8,9 +8,17 @@ public sealed class HeaderConformanceTests
     public void EncoderHeader_ContainsExpectedMetadata()
     {
         var layout = new FountainHeaderLayout(version: 3, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
-        var encoderOptions = new FountainEncoderOptions(packetSize: 256, headerLayout: layout, emitOtiInBand: true, otiRepeatCount: 1, deterministicSchedule: true, randomSeed: 0x1UL);
+        var encoderOptions = new FountainOptions(
+            maxObjectBytes: MaxObjectBytes,
+            packetSize: 256,
+            headerLayout: layout,
+            emitOtiInBand: true,
+            otiRepeatCount: 1,
+            deterministicSchedule: true,
+            randomSeed: 0x1UL,
+            requireOtiOutOfBand: false);
         var fountain = new RaptorQ_Version1();
-        IFountainEncoder encoder = fountain.RentEncoder(MaxObjectBytes, in encoderOptions);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
 
         uint objectId = 0x0A0B0C0Du;
         int symbolSize = encoderOptions.PacketSize - layout.FixedHeaderBytes;
@@ -53,9 +61,17 @@ public sealed class HeaderConformanceTests
     public void EncoderHeader_SubsequentPacketZeroesInlineOti()
     {
         var layout = new FountainHeaderLayout(version: 1, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
-        var encoderOptions = new FountainEncoderOptions(packetSize: 256, headerLayout: layout, emitOtiInBand: true, otiRepeatCount: 1, deterministicSchedule: true, randomSeed: 0x42UL);
+        var encoderOptions = new FountainOptions(
+            maxObjectBytes: MaxObjectBytes,
+            packetSize: 256,
+            headerLayout: layout,
+            emitOtiInBand: true,
+            otiRepeatCount: 1,
+            deterministicSchedule: true,
+            randomSeed: 0x42UL,
+            requireOtiOutOfBand: false);
         var fountain = new RaptorQ_Version1();
-        IFountainEncoder encoder = fountain.RentEncoder(MaxObjectBytes, in encoderOptions);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
 
         int symbolSize = encoderOptions.PacketSize - layout.FixedHeaderBytes;
         byte[] payload = CreateSequentialBytes(symbolSize * 10);
@@ -92,12 +108,28 @@ public sealed class HeaderConformanceTests
     public void DecoderHeader_ParsesInlineOtiAndFlags()
     {
         var layout = new FountainHeaderLayout(version: 1, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
-        var encoderOptions = new FountainEncoderOptions(packetSize: 192, headerLayout: layout, emitOtiInBand: true, otiRepeatCount: 2, deterministicSchedule: true, randomSeed: 0xACUL);
-        var decoderOptions = new FountainDecoderOptions(packetSize: 192, headerLayout: layout, requireOtiOutOfBand: false);
+        var encoderOptions = new FountainOptions(
+            maxObjectBytes: MaxObjectBytes,
+            packetSize: 192,
+            headerLayout: layout,
+            emitOtiInBand: true,
+            otiRepeatCount: 2,
+            deterministicSchedule: true,
+            randomSeed: 0xACUL,
+            requireOtiOutOfBand: false);
+        var decoderOptions = new FountainOptions(
+            maxObjectBytes: MaxObjectBytes,
+            packetSize: 192,
+            headerLayout: layout,
+            emitOtiInBand: true,
+            otiRepeatCount: 1,
+            deterministicSchedule: true,
+            randomSeed: 0xACUL,
+            requireOtiOutOfBand: false);
 
         var fountain = new RaptorQ_Version1();
-        IFountainEncoder encoder = fountain.RentEncoder(MaxObjectBytes, in encoderOptions);
-        IFountainDecoder decoder = fountain.RentDecoder(MaxObjectBytes, in decoderOptions);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
+        IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
 
         int symbolSize = encoderOptions.PacketSize - layout.FixedHeaderBytes;
         byte[] payload = CreateSequentialBytes(symbolSize * 10);
@@ -130,12 +162,28 @@ public sealed class HeaderConformanceTests
     public void DecoderHeader_WrongVersionRejected()
     {
         var layout = new FountainHeaderLayout(version: 2, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
-        var encoderOptions = new FountainEncoderOptions(packetSize: 160, headerLayout: layout, emitOtiInBand: true, otiRepeatCount: 1, deterministicSchedule: true, randomSeed: 0xEEUL);
-        var decoderOptions = new FountainDecoderOptions(packetSize: 160, headerLayout: layout, requireOtiOutOfBand: false);
+        var encoderOptions = new FountainOptions(
+            maxObjectBytes: MaxObjectBytes,
+            packetSize: 160,
+            headerLayout: layout,
+            emitOtiInBand: true,
+            otiRepeatCount: 1,
+            deterministicSchedule: true,
+            randomSeed: 0xEEUL,
+            requireOtiOutOfBand: false);
+        var decoderOptions = new FountainOptions(
+            maxObjectBytes: MaxObjectBytes,
+            packetSize: 160,
+            headerLayout: layout,
+            emitOtiInBand: true,
+            otiRepeatCount: 1,
+            deterministicSchedule: true,
+            randomSeed: 0xEEUL,
+            requireOtiOutOfBand: false);
 
         var fountain = new RaptorQ_Version1();
-        IFountainEncoder encoder = fountain.RentEncoder(MaxObjectBytes, in encoderOptions);
-        IFountainDecoder decoder = fountain.RentDecoder(MaxObjectBytes, in decoderOptions);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
+        IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
 
         int symbolSize = encoderOptions.PacketSize - layout.FixedHeaderBytes;
         encoder.BeginObject(77u, CreateSequentialBytes(symbolSize * 10));
@@ -175,3 +223,7 @@ public sealed class HeaderConformanceTests
         return (ushort)((span[0] << 8) | span[1]);
     }
 }
+
+
+
+

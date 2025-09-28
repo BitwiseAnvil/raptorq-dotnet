@@ -16,17 +16,19 @@ public sealed class EncodeDecodePropertyTests
             fpiIsRfc32: true,
             otiInlineBytes: 8);
 
-        var encoderOptions = new FountainEncoderOptions(
+        var encoderOptions = TestOptions.CreateEncoder(
+            maxObjectBytes: objectBytes,
             packetSize: packetSize,
-            headerLayout: layout,
+            layout,
             emitOtiInBand: true,
             otiRepeatCount: 1,
             deterministicSchedule: true,
             randomSeed: 0x1234UL);
 
-        var decoderOptions = new FountainDecoderOptions(
+        var decoderOptions = TestOptions.CreateDecoder(
+            maxObjectBytes: objectBytes,
             packetSize: packetSize,
-            headerLayout: layout,
+            layout,
             requireOtiOutOfBand: false);
 
         var fountain = new RaptorQ_Version1();
@@ -34,7 +36,7 @@ public sealed class EncodeDecodePropertyTests
         byte[] source = new byte[objectBytes];
         FillDeterministic(source);
 
-        var encoder = fountain.RentEncoder(objectBytes, encoderOptions);
+        var encoder = fountain.RentEncoder(in encoderOptions);
         try
         {
             var descriptor = encoder.BeginObject(objectId: 42u, source);
@@ -50,7 +52,7 @@ public sealed class EncodeDecodePropertyTests
                 Assert.True(encoder.TryWriteNextPacket(destination, out _));
             }
 
-            var decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+            var decoder = fountain.RentDecoder(in decoderOptions);
             try
             {
                 decoder.BeginObject(42u, in descriptor);
@@ -100,17 +102,19 @@ public sealed class EncodeDecodePropertyTests
             fpiIsRfc32: true,
             otiInlineBytes: 8);
 
-        var encoderOptions = new FountainEncoderOptions(
+        var encoderOptions = TestOptions.CreateEncoder(
+            maxObjectBytes: objectBytes,
             packetSize: packetSize,
-            headerLayout: layout,
+            layout,
             emitOtiInBand: true,
             otiRepeatCount: 1,
             deterministicSchedule: true,
             randomSeed: 0x543210UL);
 
-        var decoderOptions = new FountainDecoderOptions(
+        var decoderOptions = TestOptions.CreateDecoder(
+            maxObjectBytes: objectBytes,
             packetSize: packetSize,
-            headerLayout: layout,
+            layout,
             requireOtiOutOfBand: false);
 
         byte[] source = new byte[objectBytes];
@@ -119,7 +123,7 @@ public sealed class EncodeDecodePropertyTests
         var fountain = new RaptorQ_Version1();
         const uint ObjectId = 0xF00DBAA1u;
 
-        IFountainEncoder encoder = fountain.RentEncoder(objectBytes, encoderOptions);
+        IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
         try
         {
             FountainDescriptor descriptor = encoder.BeginObject(ObjectId, source);
@@ -174,7 +178,7 @@ public sealed class EncodeDecodePropertyTests
                 (order[i], order[swapIndex]) = (order[swapIndex], order[i]);
             }
 
-            IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+            IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
             try
             {
                 decoder.BeginObject(ObjectId, descriptor);
@@ -218,3 +222,5 @@ public sealed class EncodeDecodePropertyTests
         }
     }
 }
+
+

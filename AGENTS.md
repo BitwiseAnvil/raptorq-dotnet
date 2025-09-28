@@ -13,6 +13,7 @@
 - **Encoder/Decoder** hot paths are **lock‑less** and **allocation‑free after `Initialize`**.
 - SIMD policy: **Vector512‑first walkdown** (512→256→128→64→32→16→8→4→2→1) without `IsSupported` probes.
 - Object pools may **grow**, but no pooling work appears on the encode/decode hot paths.
+- `FountainOptions` is the single configuration struct for encoders and decoders; it carries `MaxObjectBytes` and transport settings, and pools must key off `FountainOptions` without runtime scanning.
 
 ---
 
@@ -106,3 +107,4 @@ dotnet run --project RaptorQ.Runner -c Release
 # Vectors (no args; validates all Doc/TestVector_*.txt)
 dotnet run --project RaptorQ.TestVectorVerifier -c Release
 ```
+

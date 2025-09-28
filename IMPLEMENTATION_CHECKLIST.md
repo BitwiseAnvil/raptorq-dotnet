@@ -1,3 +1,4 @@
+- [ ] `FountainOptions` is the sole configuration: `Rent*`/`Initialize` take it, pools key by it, and encoder/decoder expose `Options`.
 # IMPLEMENTATION_CHECKLIST.md
 
 ## A. Guard rails

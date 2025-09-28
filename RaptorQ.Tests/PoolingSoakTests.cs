@@ -17,20 +17,22 @@ public sealed class PoolingSoakTests
             fpiIsRfc32: true,
             otiInlineBytes: 8);
 
-        var encoderOptions = new FountainEncoderOptions(
+        const int maxObjectBytes = 4096;
+        var encoderOptions = TestOptions.CreateEncoder(
+            maxObjectBytes: maxObjectBytes,
             packetSize: 512,
-            headerLayout: layout,
+            layout,
             emitOtiInBand: true,
             otiRepeatCount: 1,
             deterministicSchedule: true,
             randomSeed: 0x1234UL);
 
-        var decoderOptions = new FountainDecoderOptions(
+        var decoderOptions = TestOptions.CreateDecoder(
+            maxObjectBytes: maxObjectBytes,
             packetSize: 512,
-            headerLayout: layout,
+            layout,
             requireOtiOutOfBand: false);
 
-        const int maxObjectBytes = 4096;
         int threadCount = Math.Max(4, Math.Min(Environment.ProcessorCount * 2, 16));
         const int iterationsPerThread = 128;
 
@@ -41,7 +43,7 @@ public sealed class PoolingSoakTests
         {
             for (int i = 0; i < iterationsPerThread; i++)
             {
-                var encoder = fountain.RentEncoder(maxObjectBytes, in encoderOptions);
+                var encoder = fountain.RentEncoder(in encoderOptions);
                 if (encoder is not RaptorQ_Version1.FountainEncoderV1 encoderImpl)
                 {
                     throw new InvalidOperationException("Encoder instance was not created by this implementation.");
@@ -50,7 +52,7 @@ public sealed class PoolingSoakTests
                 encoderInstances.TryAdd(encoderImpl, 0);
                 fountain.ReturnEncoder(encoder);
 
-                var decoder = fountain.RentDecoder(maxObjectBytes, in decoderOptions);
+                var decoder = fountain.RentDecoder(in decoderOptions);
                 if (decoder is not RaptorQ_Version1.FountainDecoderV1 decoderImpl)
                 {
                     throw new InvalidOperationException("Decoder instance was not created by this implementation.");
@@ -66,14 +68,13 @@ public sealed class PoolingSoakTests
         Assert.True(encoderInstances.Count <= threadCount, $"Pool grew unexpectedly for encoders: {encoderInstances.Count} > {threadCount}.");
         Assert.True(decoderInstances.Count <= threadCount, $"Pool grew unexpectedly for decoders: {decoderInstances.Count} > {threadCount}.");
 
-        ValidateReuse(fountain, encoderOptions, decoderOptions, maxObjectBytes, encoderInstances.Keys, decoderInstances.Keys);
+        ValidateReuse(fountain, encoderOptions, decoderOptions, encoderInstances.Keys, decoderInstances.Keys);
     }
 
     private static void ValidateReuse(
         RaptorQ_Version1 fountain,
-        in FountainEncoderOptions encoderOptions,
-        in FountainDecoderOptions decoderOptions,
-        int maxObjectBytes,
+        in FountainOptions encoderOptions,
+        in FountainOptions decoderOptions,
         IEnumerable<RaptorQ_Version1.FountainEncoderV1> encoderKeys,
         IEnumerable<RaptorQ_Version1.FountainDecoderV1> decoderKeys)
     {
@@ -83,7 +84,7 @@ public sealed class PoolingSoakTests
         var drainedEncoders = new HashSet<RaptorQ_Version1.FountainEncoderV1>();
         foreach (var _ in expectedEncoders)
         {
-            var encoder = fountain.RentEncoder(maxObjectBytes, in encoderOptions);
+            var encoder = fountain.RentEncoder(in encoderOptions);
             if (encoder is not RaptorQ_Version1.FountainEncoderV1 encoderImpl)
             {
                 throw new InvalidOperationException("Encoder instance was not created by this implementation during reuse validation.");
@@ -103,7 +104,7 @@ public sealed class PoolingSoakTests
         var drainedDecoders = new HashSet<RaptorQ_Version1.FountainDecoderV1>();
         foreach (var _ in expectedDecoders)
         {
-            var decoder = fountain.RentDecoder(maxObjectBytes, in decoderOptions);
+            var decoder = fountain.RentDecoder(in decoderOptions);
             if (decoder is not RaptorQ_Version1.FountainDecoderV1 decoderImpl)
             {
                 throw new InvalidOperationException("Decoder instance was not created by this implementation during reuse validation.");

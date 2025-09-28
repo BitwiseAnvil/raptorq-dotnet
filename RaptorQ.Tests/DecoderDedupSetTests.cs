@@ -13,20 +13,18 @@ public sealed class DecoderDedupSetTests
         fpiIsRfc32: true,
         otiInlineBytes: 8);
 
-    private static FountainDecoderOptions CreateDecoderOptions(FountainHeaderLayout layout) => new(
-        packetSize: 1280,
-        headerLayout: layout,
-        requireOtiOutOfBand: false);
+    private static FountainOptions CreateDecoderOptions(FountainHeaderLayout layout, int maxObjectBytes) =>
+        TestOptions.CreateDecoder(maxObjectBytes, 1280, layout, requireOtiOutOfBand: false);
 
     [Fact]
     public void DedupSetIsPowerOfTwoAndAtLeastTwiceKPrime()
     {
         var layout = CreateLayout();
-        var decoderOptions = CreateDecoderOptions(layout);
         int maxObjectBytes = 512 * 1024;
+        var decoderOptions = CreateDecoderOptions(layout, maxObjectBytes);
 
         var fountain = new RaptorQ_Version1();
-        var decoder = (RaptorQ_Version1.FountainDecoderV1)fountain.RentDecoder(maxObjectBytes, decoderOptions);
+        var decoder = (RaptorQ_Version1.FountainDecoderV1)fountain.RentDecoder(in decoderOptions);
         try
         {
             int symbolSize = decoderOptions.PacketSize - layout.FixedHeaderBytes;
@@ -67,11 +65,11 @@ public sealed class DecoderDedupSetTests
     public void DedupSetAcceptsTwoTimesKPrimeUniqueValues()
     {
         var layout = CreateLayout();
-        var decoderOptions = CreateDecoderOptions(layout);
         int maxObjectBytes = 512 * 1024;
+        var decoderOptions = CreateDecoderOptions(layout, maxObjectBytes);
 
         var fountain = new RaptorQ_Version1();
-        var decoder = (RaptorQ_Version1.FountainDecoderV1)fountain.RentDecoder(maxObjectBytes, decoderOptions);
+        var decoder = (RaptorQ_Version1.FountainDecoderV1)fountain.RentDecoder(in decoderOptions);
         try
         {
             int symbolSize = decoderOptions.PacketSize - layout.FixedHeaderBytes;
@@ -106,11 +104,11 @@ public sealed class DecoderDedupSetTests
     public void DedupSetUsesOddProbeStepAndHandlesClustering()
     {
         var layout = CreateLayout();
-        var decoderOptions = CreateDecoderOptions(layout);
         int maxObjectBytes = 512 * 1024;
+        var decoderOptions = CreateDecoderOptions(layout, maxObjectBytes);
 
         var fountain = new RaptorQ_Version1();
-        var decoder = (RaptorQ_Version1.FountainDecoderV1)fountain.RentDecoder(maxObjectBytes, decoderOptions);
+        var decoder = (RaptorQ_Version1.FountainDecoderV1)fountain.RentDecoder(in decoderOptions);
         try
         {
             decoder.Reset();
@@ -180,3 +178,4 @@ public sealed class DecoderDedupSetTests
         }
     }
 }
+

@@ -8,18 +8,18 @@ namespace RaptorQ;
 
 public partial class RaptorQ_Version1 : IFountain
 {
-    private readonly ConcurrentDictionary<int, ConcurrentQueue<IFountainEncoder>> _encoderPool = new();
-    private readonly ConcurrentDictionary<int, ConcurrentQueue<IFountainDecoder>> _decoderPool = new();
+    private readonly ConcurrentDictionary<FountainOptions, ConcurrentQueue<IFountainEncoder>> _encoderPool = new();
+    private readonly ConcurrentDictionary<FountainOptions, ConcurrentQueue<IFountainDecoder>> _decoderPool = new();
     private static byte[]? s_galoisMultiplyTable;
 
-    public IFountainEncoder RentEncoder(int maxObjectBytes, in FountainEncoderOptions options)
+    public IFountainEncoder RentEncoder(in FountainOptions options)
     {
-        ConcurrentQueue<IFountainEncoder> queue = _encoderPool.GetOrAdd(maxObjectBytes, key => new ConcurrentQueue<IFountainEncoder>());
+        ConcurrentQueue<IFountainEncoder> queue = _encoderPool.GetOrAdd(options, static _ => new ConcurrentQueue<IFountainEncoder>());
 
         if (!queue.TryDequeue(out var encoder))
         {
             encoder = new FountainEncoderV1();
-            encoder.Initialize(maxObjectBytes, in options);
+            encoder.Initialize(in options);
         }
 
         return encoder;
@@ -32,27 +32,27 @@ public partial class RaptorQ_Version1 : IFountain
             throw new ArgumentNullException(nameof(encoder));
         }
 
-        if (encoder is not FountainEncoderV1)
+        if (encoder is not FountainEncoderV1 concrete)
         {
             throw new ArgumentException("Encoder instance was not created by this implementation.", nameof(encoder));
         }
 
-        if (!_encoderPool.TryGetValue(encoder.MaxObjectBytes, out var queue))
+        if (!_encoderPool.TryGetValue(concrete.Options, out var queue))
         {
             throw new InvalidOperationException("Encoder instance does not match any known pool.");
         }
 
-        queue.Enqueue(encoder);
+        queue.Enqueue(concrete);
     }
 
-    public IFountainDecoder RentDecoder(int maxObjectBytes, in FountainDecoderOptions options)
+    public IFountainDecoder RentDecoder(in FountainOptions options)
     {
-        ConcurrentQueue<IFountainDecoder> queue = _decoderPool.GetOrAdd(maxObjectBytes, key => new ConcurrentQueue<IFountainDecoder>());
+        ConcurrentQueue<IFountainDecoder> queue = _decoderPool.GetOrAdd(options, static _ => new ConcurrentQueue<IFountainDecoder>());
 
         if (!queue.TryDequeue(out var decoder))
         {
             decoder = new FountainDecoderV1();
-            decoder.Initialize(maxObjectBytes, in options);
+            decoder.Initialize(in options);
         }
 
         return decoder;
@@ -65,17 +65,17 @@ public partial class RaptorQ_Version1 : IFountain
             throw new ArgumentNullException(nameof(decoder));
         }
 
-        if (decoder is not FountainDecoderV1)
+        if (decoder is not FountainDecoderV1 concrete)
         {
             throw new ArgumentException("Decoder instance was not created by this implementation.", nameof(decoder));
         }
 
-        if (!_decoderPool.TryGetValue(decoder.MaxObjectBytes, out var queue))
+        if (!_decoderPool.TryGetValue(concrete.Options, out var queue))
         {
-            throw new InvalidOperationException("Encoder instance does not match any known pool.");
+            throw new InvalidOperationException("Decoder instance does not match any known pool.");
         }
 
-        queue.Enqueue(decoder);
+        queue.Enqueue(concrete);
     }
 
     public static void SetSimdEnabled(bool enabled) => Simd.SetEnabled(enabled);
@@ -91,7 +91,7 @@ public partial class RaptorQ_Version1 : IFountain
     /// </summary>
     public class FountainEncoderV1 : IFountainEncoder
     {
-        private FountainEncoderOptions _opt;
+        private FountainOptions _opt;
         private int _packetSize;
         private int _headerBytes;
         private int _T; // symbol size
@@ -122,34 +122,29 @@ public partial class RaptorQ_Version1 : IFountain
         {
         }
 
+        public FountainOptions Options => _opt;
         public int MaxObjectBytes => _maxObjectBytes;
 
-        public void Initialize(int maxObjectBytes, in FountainEncoderOptions options)
+        public void Initialize(in FountainOptions options)
         {
             if (_initialized)
                 throw new InvalidOperationException("Already Initialized.");
 
             _opt = options;
             _packetSize = options.PacketSize;
-            if (_packetSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.PacketSize));
             _headerBytes = options.HeaderLayout.FixedHeaderBytes;
-            if (_headerBytes < 2 + 4) throw new ArgumentException("Header too small; must include Version/Flags and FEC Payload ID.");
             _T = _packetSize - _headerBytes;
-            if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
-            if (maxObjectBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
 
             EnsureGaloisFieldMultiplyTable();
 
-            // Worst-case K for given max F with constant T
+            int maxObjectBytes = options.MaxObjectBytes;
             long maxBytesRounded = ((long)maxObjectBytes + _T - 1);
-            if (maxBytesRounded < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
             int K_max = checked((int)(maxBytesRounded / _T));
-            if (K_max < 2) K_max = 2; // enforce min supported
+            if (K_max < 2) K_max = 2;
             var psMax = new RaptorQParameterSet(K_max);
             int L_max = psMax.L;
             int KPrime_max = psMax.KPrime;
 
-            // Preallocate once; never grow again
             _matrix = new byte[checked(L_max * L_max)];
             _rhs = new byte[checked(L_max * _T)];
             _intermediate = new byte[checked(L_max * _T)];
@@ -320,7 +315,7 @@ public partial class RaptorQ_Version1 : IFountain
     /// </summary>
     public class FountainDecoderV1 : IFountainDecoder
     {
-        private FountainDecoderOptions _opt;
+        private FountainOptions _opt;
         private int _packetSize;
         private int _headerBytes;
         private int _T; // symbol size
@@ -359,32 +354,29 @@ public partial class RaptorQ_Version1 : IFountain
         {
         }
 
+        public FountainOptions Options => _opt;
         public int MaxObjectBytes => _maxObjectBytes;
 
-        public void Initialize(int maxObjectBytes, in FountainDecoderOptions options)
+        public void Initialize(in FountainOptions options)
         {
             if (_initialized)
                 throw new InvalidOperationException("Already Initialized.");
 
             _opt = options;
             _packetSize = options.PacketSize;
-            if (_packetSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.PacketSize));
             _headerBytes = options.HeaderLayout.FixedHeaderBytes;
-            if (_headerBytes < 2 + 4) throw new ArgumentException("Header too small; must include Version/Flags and FEC Payload ID.");
             _T = _packetSize - _headerBytes;
-            if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
-            if (maxObjectBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
 
             EnsureGaloisFieldMultiplyTable();
 
-            // Worst-case K for given max F
+            int maxObjectBytes = options.MaxObjectBytes;
             long maxBytesRounded = ((long)maxObjectBytes + _T - 1);
-            if (maxBytesRounded < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
             int K_max = checked((int)(maxBytesRounded / _T));
             if (K_max < 2) K_max = 2;
             var psMax = new RaptorQParameterSet(K_max);
             int L_max = psMax.L;
             int KPrime_max = psMax.KPrime;
+            _maxKPrime = KPrime_max;
 
             _matrix = new byte[checked(L_max * L_max)];
             _rhs = new byte[checked(L_max * _T)];
@@ -393,7 +385,6 @@ public partial class RaptorQ_Version1 : IFountain
             _recvSymbols = new byte[checked((int)((long)KPrime_max * _T))];
             _recvIds = new int[KPrime_max];
 
-            // Dedup set sized to >= 2*KPrime_max (power-of-two)
             int setSize = 1;
             while (setSize < (KPrime_max << 1)) setSize <<= 1;
             _esiSet = new int[setSize];
@@ -405,7 +396,6 @@ public partial class RaptorQ_Version1 : IFountain
 
             _maxObjectBytes = maxObjectBytes;
             _maxSourceSymbols = K_max;
-            _maxKPrime = KPrime_max;
 
             _initialized = true;
             Reset();
@@ -2520,3 +2510,12 @@ public partial class RaptorQ_Version1 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
+
+
+
+
+
+
+
+
+

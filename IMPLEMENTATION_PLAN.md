@@ -92,8 +92,8 @@
 var sizes = new[]{64*1024,128*1024,256*1024,512*1024,1024*1024};
 const int PacketSize = 1280;
 var layout = new FountainHeaderLayout(version:1, includeObjectId:true, includeOtiId:true, includeSequence:true, fpiIsRfc32:true, otiInlineBytes:8);
-var encOpt = new FountainEncoderOptions(PacketSize, layout, emitOtiInBand:true, otiRepeatCount:1, deterministicSchedule:true);
-var decOpt = new FountainDecoderOptions(PacketSize, layout, requireOtiOutOfBand:false);
+var encOpt = new FountainOptions(maxObjectBytes: MaxObjectBytes, packetSize: PacketSize, layout, emitOtiInBand:true, otiRepeatCount:1, deterministicSchedule:true, randomSeed:0x1234UL, requireOtiOutOfBand:false);
+var decOpt = new FountainOptions(maxObjectBytes: MaxObjectBytes, packetSize: PacketSize, layout, emitOtiInBand:true, otiRepeatCount:1, deterministicSchedule:true, randomSeed:0x1234UL, requireOtiOutOfBand:false);
 foreach (var engine in new IFountain[]{ new RaptorQ_Version1(), new RaptorQ_Version2() })
   MeasureAll(engine, sizes, encOpt, decOpt);
 PrintMatrixAndWriteCsv();
@@ -171,3 +171,5 @@ PrintMatrixAndWriteCsv();
 - `RaptorQ.TestVectorVerifier/Program.cs` (argument‑free, top‑level).  
 - Updated docs: `README.md`, `AGENTS.md`, `IMPLEMENTATION_PLAN.md`, `IMPLEMENTATION_CHECKLIST.md`.  
 - CI that runs tests, vectors, and a small Runner matrix; uploads artifacts.
+
+

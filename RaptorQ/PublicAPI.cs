@@ -1,3 +1,4 @@
+using System;
 using System.Runtime.CompilerServices;
 
 namespace RaptorQ;
@@ -11,32 +12,35 @@ public enum DecodeAccept
     Completed
 }
 
+
 public interface IFountain
 {
-    IFountainEncoder RentEncoder(int maxObjectBytes, in FountainEncoderOptions options);
+    IFountainEncoder RentEncoder(in FountainOptions options);
     void ReturnEncoder(IFountainEncoder encoder);
 
-    IFountainDecoder RentDecoder(int maxObjectBytes, in FountainDecoderOptions options);
+    IFountainDecoder RentDecoder(in FountainOptions options);
     void ReturnDecoder(IFountainDecoder decoder);
 }
 
 public interface IFountainEncoder
 {
-    void Initialize(int maxObjectBytes, in FountainEncoderOptions options);
+    void Initialize(in FountainOptions options);
     FountainDescriptor BeginObject(uint objectId, ReadOnlySpan<byte> objectBytes, FountainDescriptor? requested = null);
     bool TryWriteNextPacket(Span<byte> destination, out FountainPacketInfo info);
+    FountainOptions Options { get; }
     int MaxObjectBytes { get; }
 }
 
 public interface IFountainDecoder
 {
-    void Initialize(int maxObjectBytes, in FountainDecoderOptions options);
+    void Initialize(in FountainOptions options);
     void BeginObject(uint objectId, in FountainDescriptor descriptor);
     DecodeAccept Ingest(ReadOnlySpan<byte> packet, out FountainPacketInfo info);
     ReadOnlySpan<byte> GetObjectSpan();
     int CopyObject(Span<byte> destination);
     void Reset();
     DecodeProgress Progress { get; }
+    FountainOptions Options { get; }
     int MaxObjectBytes { get; }
     bool IsComplete { get; }
 }
@@ -249,42 +253,70 @@ public readonly struct FountainHeaderLayout
     }
 }
 
-public readonly struct FountainEncoderOptions
+public readonly struct FountainOptions : IEquatable<FountainOptions>
 {
+    public readonly int MaxObjectBytes;
     public readonly int PacketSize;
     public readonly FountainHeaderLayout HeaderLayout;
     public readonly bool EmitOtiInBand;
     public readonly int OtiRepeatCount;
     public readonly bool DeterministicSchedule;
-    public readonly ulong RandomSeed; // currently not used beyond deterministic ESI progression
+    public readonly ulong RandomSeed;
+    public readonly bool RequireOtiOutOfBand;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public FountainEncoderOptions(int packetSize, FountainHeaderLayout headerLayout, bool emitOtiInBand = true, int otiRepeatCount = 4, bool deterministicSchedule = true, ulong randomSeed = 0xDEADBEEFCAFEBABEUL)
+    public FountainOptions(
+        int maxObjectBytes,
+        int packetSize,
+        FountainHeaderLayout headerLayout,
+        bool emitOtiInBand = true,
+        int otiRepeatCount = 4,
+        bool deterministicSchedule = true,
+        ulong randomSeed = 0xDEADBEEFCAFEBABEUL,
+        bool requireOtiOutOfBand = false)
     {
+        if (maxObjectBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
+        if (packetSize <= 0) throw new ArgumentOutOfRangeException(nameof(packetSize));
+        if (headerLayout.FixedHeaderBytes >= packetSize) throw new ArgumentException("PacketSize too small for the configured header.", nameof(packetSize));
+
+        MaxObjectBytes = maxObjectBytes;
         PacketSize = packetSize;
         HeaderLayout = headerLayout;
         EmitOtiInBand = emitOtiInBand;
         OtiRepeatCount = otiRepeatCount < 0 ? 0 : otiRepeatCount;
         DeterministicSchedule = deterministicSchedule;
         RandomSeed = randomSeed;
-    }
-}
-
-public readonly struct FountainDecoderOptions
-{
-    public readonly int PacketSize;
-    public readonly FountainHeaderLayout HeaderLayout;
-    public readonly bool RequireOtiOutOfBand; // if true, ignore inline OTI and require BeginObject(descriptor)
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public FountainDecoderOptions(int packetSize, FountainHeaderLayout headerLayout, bool requireOtiOutOfBand = false)
-    {
-        PacketSize = packetSize;
-        HeaderLayout = headerLayout;
         RequireOtiOutOfBand = requireOtiOutOfBand;
     }
-}
 
+    public bool Equals(FountainOptions other)
+    {
+        return MaxObjectBytes == other.MaxObjectBytes
+            && PacketSize == other.PacketSize
+            && HeaderLayout.Equals(other.HeaderLayout)
+            && EmitOtiInBand == other.EmitOtiInBand
+            && OtiRepeatCount == other.OtiRepeatCount
+            && DeterministicSchedule == other.DeterministicSchedule
+            && RandomSeed == other.RandomSeed
+            && RequireOtiOutOfBand == other.RequireOtiOutOfBand;
+    }
+
+    public override bool Equals(object? obj) => obj is FountainOptions other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(MaxObjectBytes);
+        hash.Add(PacketSize);
+        hash.Add(HeaderLayout);
+        hash.Add(EmitOtiInBand);
+        hash.Add(OtiRepeatCount);
+        hash.Add(DeterministicSchedule);
+        hash.Add(RandomSeed);
+        hash.Add(RequireOtiOutOfBand);
+        return hash.ToHashCode();
+    }
+}
 public readonly ref struct DecodeProgress
 {
     public readonly uint UniqueSymbolsAccepted;
@@ -298,3 +330,5 @@ public readonly ref struct DecodeProgress
 
     public double Fraction => SymbolsRequired == 0 ? 0 : (double)UniqueSymbolsAccepted / SymbolsRequired;
 }
+
+

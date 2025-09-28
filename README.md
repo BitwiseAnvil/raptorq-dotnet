@@ -100,6 +100,7 @@ The verifier is an **argument‑free, top‑level** `Program.cs` that:
 
 - `IFountain` manages pools of `IFountainEncoder`/`IFountainDecoder` instances. Pools may grow; hot paths remain allocation‑free.
 - `FountainDescriptor` carries OTI‑equivalent fields `{F,T,Z,Al}` with a CRC32C fingerprint for easy sanity checks.
+- `FountainOptions` carries `MaxObjectBytes`, packet sizing, header layout, emission schedule, and decoder requirements. Both `Rent*` and `Initialize` operate on `FountainOptions`, and encoders/decoders expose their current options via `Options`.
 - `FountainHeaderLayout` defines a fixed transport header. Common profile:
   - `Version:1`, `Flags:{OtiInBand,Systematic}`, optional `ObjectId`/`OtiId`/`Sequence` (each 4 bytes),
   - **FEC Payload ID**: 4‑byte **RFC 6330** layout **(SBN:8, ESI:24)**,
