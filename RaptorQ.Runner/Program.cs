@@ -62,7 +62,7 @@ namespace RaptorQ.Runner
                 packetSize,
                 sizes,
                 10,
-                1,
+                10,
                 csvPath,
                 true,
                 false,
