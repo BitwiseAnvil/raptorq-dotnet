@@ -3,8 +3,8 @@
 > **Merge only when every box is ticked. Attach evidence (perf CSVs, allocation traces, disasm diffs) to the PR.**
 
 ## A. Guard Rails
-- [ ] `PublicAPI.cs` untouched (diff check).
-- [ ] `RaptorQ_Version1.cs` remains a **single file** (no multi‑file split).
+- [x] `PublicAPI.cs` untouched (diff check).
+- [x] `RaptorQ_Version1.cs` remains a **single file** (no multi‑file split).
 - [ ] All encode/decode methods allocate **nothing** after `Initialize` (verify via EventPipe/GC/ETW).
 - [ ] Internals remain **lock‑less**; pooling is outside hot paths.
 
