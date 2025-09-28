@@ -9,8 +9,8 @@
 - [ ] Internals remain **lock‑less**; pooling is outside hot paths.
 
 ## B. Pooling
-- [ ] Encoder/Decoder pools exist in `RaptorQ_Version1` (growable).
-- [ ] `Rent*` initializes instance; `Return*` scrubs (`Reset` for decoder) and enqueues.
+- [x] Encoder/Decoder pools exist in `RaptorQ_Version1` (growable).
+- [x] `Rent*` initializes instance; `Return*` scrubs (`Reset` for decoder) and enqueues.
 - [ ] Multi‑thread soak test shows no leaks, no races; pool size behaves as expected.
 
 ## C. SIMD & Hot Paths
