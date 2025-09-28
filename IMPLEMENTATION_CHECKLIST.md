@@ -42,7 +42,7 @@
 
 ## G. Robustness
 - [ ] Fuzz malformed headers & random payload sizes; decoder does not crash; returns correct `DecodeAccept` codes.
-- [ ] Dedup set sized ≥ 2×K′; no infinite loops in probing.
+- [x] Dedup set sized ≥ 2×K′; no infinite loops in probing.
 - [ ] Max object sizing respected; `Initialize` throws on invalid params only.
 
 ## H. Documentation
