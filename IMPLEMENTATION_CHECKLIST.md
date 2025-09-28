@@ -55,4 +55,3 @@
 - **Payload Mbps** = `(payloadBytes / seconds) * 8 / 1_000_000`.  
 - **Packet Mbps**  = `((payloadBytes + headerBytesPerPacket * packetCount) / seconds) * 8 / 1_000_000`.  
 - Report medians over `--runs`. Warm‑ups (`--warmup`) are not included in statistics.
-

@@ -1,7 +1,3 @@
-using System;
-using RaptorQ;
-using Xunit;
-
 namespace RaptorQ.Tests;
 
 public sealed class SystematicAndDecoderStateTests
@@ -295,5 +291,3 @@ public sealed class SystematicAndDecoderStateTests
         }
     }
 }
-
-

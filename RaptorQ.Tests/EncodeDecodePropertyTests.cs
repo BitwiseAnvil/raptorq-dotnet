@@ -1,7 +1,3 @@
-using System;
-using RaptorQ;
-using Xunit;
-
 namespace RaptorQ.Tests;
 
 public sealed class EncodeDecodePropertyTests
@@ -98,4 +94,3 @@ public sealed class EncodeDecodePropertyTests
         }
     }
 }
-

@@ -1,4 +1,4 @@
-﻿namespace RaptorQ;
+namespace RaptorQ;
 
 internal readonly struct Rfc6330Tables
 {

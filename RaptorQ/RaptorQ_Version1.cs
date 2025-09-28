@@ -3,10 +3,6 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Threading;
-
-[assembly: InternalsVisibleTo("RaptorQ.Tests")]
-[assembly: InternalsVisibleTo("RaptorQ.Runner")]
 
 namespace RaptorQ;
 
@@ -15,15 +11,6 @@ public partial class RaptorQ_Version1 : IFountain
     private readonly ConcurrentQueue<FountainEncoderV1> _encoderPool = new();
     private readonly ConcurrentQueue<FountainDecoderV1> _decoderPool = new();
     private static byte[]? s_galoisMultiplyTable;
-
-    internal enum PerfMode
-    {
-        A_Baseline,
-        B_Optimized,
-    }
-
-    private static int s_perfMode = (int)PerfMode.A_Baseline;
-
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static byte[] GetGaloisMultiplyTable()
@@ -118,10 +105,6 @@ public partial class RaptorQ_Version1 : IFountain
         concrete.Reset();
         _decoderPool.Enqueue(concrete);
     }
-
-    internal static void SetPerfMode(PerfMode mode) => Volatile.Write(ref s_perfMode, (int)mode);
-
-    internal static PerfMode GetPerfMode() => (PerfMode)Volatile.Read(ref s_perfMode);
 
     public static void SetSimdEnabled(bool enabled) => Simd.SetEnabled(enabled);
 

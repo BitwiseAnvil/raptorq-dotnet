@@ -167,6 +167,3 @@
 - Encoder staging now copies only object-length bytes into the preallocated buffer before zero-fill to satisfy SIMD length checks.
 - Extended source construction slices destination spans before SIMD copy; avoids runtime `ArgumentException`.
 - Runner currently exits with "Decoder did not complete" for 64 KiB baseline despite full systematic+repair ingest; DRA & RTA to investigate solver completion trigger.
-
-
-

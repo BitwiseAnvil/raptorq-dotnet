@@ -198,4 +198,3 @@ foreach (var M in sizes)
 - `RaptorQ.Runner` console with required metrics & CSV output.  
 - `AGENTS.md`, `IMPLEMENTATION_PLAN.md`, `IMPLEMENTATION_CHECKLIST.md` at repo root.  
 - CI job that builds Runner, executes small matrix of sizes/modes, uploads CSV artifact.
-
