@@ -57,10 +57,10 @@
 - Header profile: Version=1, include ObjectId, OtiId, Sequence, RFC FPI, Inline OTI (8 bytes).
 
 **Procedure** for each size and **engine ∈ {V1,V2}**:
-1. **Encode.Systematic**: emit exactly `K` source packets; time the loop only.  
-2. **Encode.Repair**: emit `R=K` repair packets; time the loop only.  
-3. **Decode.SystematicIngest**: ingest the `K` source packets; time ingest only.  
-4. **Decode.RepairIngest + Solve**: ingest repairs until `IsComplete`; time ingest + solve.  
+ - **Encode Source** The speed of generating the original source packets from the source data.
+ - **Decode Source** The speed of reconstructing the original data when all source packets are received (simulating a no-loss scenario).
+ - **Encode Repair** The speed of generating redundant repair packets.
+ - **Decode Repair** The speed of reconstructing the original data using only repair packets (simulating a total loss of the original source packets).
 5. **Correctness**: verify recovered bytes equal original (trimmed to `F`). On mismatch → print diff + non‑zero exit.
 
 **Output**:
