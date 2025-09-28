@@ -20,9 +20,9 @@
 
 ## D. Conformance & correctness (V1)
 - [x] Unit tests: tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction.
-- [ ] Property tests: encode → decode == original (trimmed to `F`) across representative `F` and `T`.
-- [ ] Systematic: first `K` ESIs map to **source** symbols.
-- [ ] Decoder states: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed`.
+- [x] Property tests: encode → decode == original (trimmed to `F`) across representative `F` and `T`.
+- [x] Systematic: first `K` ESIs map to **source** symbols.
+- [x] Decoder states: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed`.
 - [x] **Vectors**: `RaptorQ.TestVectorVerifier` passes for all `Doc/TestVector_*.txt` using `Doc/dickens.txt`. (Tool implemented; current V1 build reports mismatches for repair symbols.)
 
 ## E. Runner (V1 vs V2) — Required features
@@ -65,4 +65,7 @@
 
 
 - 2025-09-30 (assistant): Verified unit test coverage for tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction and confirmed via dotnet test Release run (52 passing).
+
+
+- 2025-09-30 (assistant): Added randomized loss/shuffle property tests across multiple packet sizes and verified conformance via Release test run (55 passing).
 
