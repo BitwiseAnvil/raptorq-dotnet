@@ -1,200 +1,159 @@
 # IMPLEMENTATION_PLAN.md
 
-> **Scope**: Wire up `RaptorQ_Version1` as the `IFountain` implementation with a growable pool, keep internals lock‑less & allocation‑free after `Initialize`, and deliver a **portable, Vector512‑first** optimization plan for hot paths. Produce a **`RaptorQ.Runner` console** that measures A/B throughput at **PacketSize = 1280 bytes** for message sizes **64k, 128k, 256k, 512k, 1024k**, emitting a **payload-throughput matrix** with message sizes as columns and encode/decode (source/repair) totals as rows. `PublicAPI.cs` and `Rfc6330Tables.cs` remain unmodified.
+> **Scope**: Keep `RaptorQ_Version1` as the single‑file, SIMD‑first engine we iterate on; prove correctness and
+> speedups, then **manually promote** to `RaptorQ_Version2`. Deliver two **argument‑free**, top‑level consoles:
+> **Runner** (V1 vs V2 throughput) and **TestVectorVerifier** (validates Doc/TestVector_*.txt).  
+> **Ground rules**: `PublicAPI.cs` frozen, `Doc/` immutable, zero post‑`Initialize` allocations, lock‑less hot paths.
+
+**Updated**: 2025-09-28 03:54 UTC
 
 ---
 
-## 0) Ground Rules & Target Runtime
+## 0) Targets & invariants
 
-- Target: .NET 8/9.  
-- **Do not** touch `PublicAPI.cs`.  
-- Keep `RaptorQ_Version1.cs` as **one** compiled file.  
-- The pool is allowed to allocate (growth). **All other allocations happen only in `Initialize` of enc/dec.**  
-- **RFC 6330 + Errata conformance** is required; Z=1 profile for now.  
-- **SIMD policy**: Vector512‑first walkdown (512→256→128→64→32→16→8→4→2→1) with no `IsSupported` checks; the JIT lowers to best ISA.  
-
----
-
-## 1) Public API & Pooling (already implemented)
-
-- `RaptorQ_Version1` implements `IFountain` with internal `ConcurrentQueue<FountainEncoderV1/DecoderV1>`.  
-- `Rent*` creates or dequeues, then calls `Initialize(...)`; `Return*` enqueues (decoder calls `Reset()` first).  
-- Instances are single‑thread owned between `Rent` and `Return`.
+- **Runtime**: .NET 8/9.  
+- **Profiles**: Z=1 (single source block) to keep `T` constant for MTU‑friendly packetization.  
+- **SIMD**: Vector512‑first walkdown (512→256→128→64→32→16→8→4→2→1), no `IsSupported` checks; the JIT lowers safely.  
+- **OTI & headers**: Inline OTI (8 bytes: `F,T,Z,Al`) may appear on early packets; **FEC Payload ID** is RFC 6330 (SBN:8, ESI:24).  
+- **Docs**: `Doc/` (RFC, dickens, vectors, instructions) is read‑only; tools never modify these files.
 
 ---
 
-## 2) SIMD & Hot Paths (portable)
+## 1) Public API & pooling
 
-- `Simd.Xor/Copy/Clear/MulAddByConst/MulInPlace` already follow the **Vector512-first** pattern and a **64 KiB** GF(256) multiply table.  
-- **B‑mode** will add nibble‑LUT shuffle for multiply‑by‑constant and/or tuned unrolled loops for solver row ops.  
-- Global toggle: `RaptorQ_Version1.SetSimdEnabled(true|false)` remains for test isolation.
+- `IFountain` + pools live in the library. Pools may **grow**; Encoder/Decoder hot paths are allocation‑free after `Initialize`.  
+- `FountainDescriptor` holds `{F,T,Z,Al}` + CRC32C fingerprint to sanity‑check OTI.  
+- `FountainHeaderLayout` defines all fixed header fields (version, flags, ids, FPI, inline OTI bytes).
 
 ---
 
-## 3) **RaptorQ.Runner** Console (A/B throughput harness)
+## 2) SIMD & hot‑path plan (V1)
 
-### 3.1 Project
-- Add new project: `RaptorQ.Runner` (Console, net9.0) to `RaptorQ.sln`; reference `RaptorQ`.  
-- No changes to `RaptorQ` assembly public types.
+**Kernels** to (re‑)implement or harden with the 512‑walkdown + scalar tails:
+- `Simd.Xor/Copy/Clear` (done; re‑audit alignment/tails).
+- `Simd.MulInPlace` (GF(256) mul by const) and `Simd.MulAddByConst` (fused multiply‑add).
 
-### 3.2 Defaults & CLI
-- **Defaults**: `--packet-size 1280`, `--sizes 64k,128k,256k,512k,1024k`, `--runs 5`, `--warmup 1`, `--mode A` (or env `RAPTORQ_PERF_MODE`).  
-- Optional: `--csv results.csv`, `--pin true`, `--disable-simd false`, `--gc-no-region false`.
+**Proposals** (toggleable in V1 via internal `PerfMode` while measuring V1 only; promotion to V2 after validation):
+1) **Nibble‑LUT shuffle** multiply‑by‑constant path (decreases table traffic vs 64 KiB row lookups on some CPUs).  
+2) **Row‑op unroll** for solver: unroll small, cache‑resident loops; hoist `factor==1` to pure XOR.  
+3) **Pivot heuristic** tuning: choose minimum weight, prefer non‑HDPC rows on ties to reduce fill‑in.  
+4) **Dedup set** micro‑tuning: improve hash mixing and probe step; keep size ≥ 2×K′ (power‑of‑two).  
+5) **Bounds‑check control**: use `Unsafe` where necessary; validate with disassembly diffs.
 
-**CLI sketch**:
-```
-dotnet run -c Release --project RaptorQ.Runner -- \
-  --mode A --packet-size 1280 --sizes 64k,128k,256k,512k,1024k \
-  --runs 5 --warmup 1 --csv perf.csv
-```
+**Validation**:
+- Bit‑for‑bit output matches baseline; EventPipe confirms **no allocations** after `Initialize`.  
+- Runner shows median throughput wins on at least one hot path; no regressions elsewhere.
 
-### 3.3 Header layout & symbol size
-- Use `var layout = new FountainHeaderLayout(version: 1, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);`  
-- **SymbolSize `T`** = `packetSize - layout.FixedHeaderBytes`. For the above layout and `PacketSize=1280`, `T = 1280 - 22 = 1258` bytes.
+---
 
-### 3.4 Measurement Policy
-- **Stopwatch**: high‑res timestamps; warm‑up iteration per size and mode, excluded from stats.  
-- **Affinity/Priority** (optional): pin the process to one P‑core; set High priority.  
-- **GC**: Pre‑allocate buffers; optionally `GC.TryStartNoGCRegion(totalBytes)` during timed loops; `GC.EndNoGCRegion()` after.  
-- **Throughput**:  
-  - *Payload Mbps* = `(payloadBytes / elapsedSeconds) * 8 / 1_000_000`.  
-  - *Packet Mbps*  = `((payloadBytes + headerBytesPerPacket*packets) / elapsedSeconds) * 8 / 1_000_000`.  
-  - Report both; Payload is the primary metric.
+## 3) Runner (V1 vs V2 comparison) — argument‑free
 
-### 3.5 Phases per message size
-For each message size `M` and perf mode `{A,B}`:
+**Project**: `RaptorQ.Runner` (single file `Program.cs`, top‑level).  
+**Behavior**: No CLI. Defaults are compiled in; optional environment overrides are allowed.
 
-1) **Encode.Systematic**  
-   - Rent encoder; `descriptor = enc.BeginObject(objectId, srcBytes)` with `Systematic=true`.  
-   - Emit exactly **K** packets (the first `K` ESIs are systematic).  
-   - Time only the `TryWriteNextPacket` loop (copy to a preallocated array).  
-   - Count payload bytes = `K*T`; packet bytes = `K*packetSize`.
+**Defaults**:
+- `PacketSize=1280`  
+- Sizes: `64 KiB, 128 KiB, 256 KiB, 512 KiB, 1024 KiB`  
+- `Runs=5`, `Warmup=1`  
+- Header profile: Version=1, include ObjectId, OtiId, Sequence, RFC FPI, Inline OTI (8 bytes).
 
-2) **Encode.Repair**  
-   - Continue emitting **R = K** repair packets (or configurable). The encoder auto‑increments ESI beyond `K`.  
-   - Time as above. Bytes = `R*T` (payload).
+**Procedure** for each size and **engine ∈ {V1,V2}**:
+1. **Encode.Systematic**: emit exactly `K` source packets; time the loop only.  
+2. **Encode.Repair**: emit `R=K` repair packets; time the loop only.  
+3. **Decode.SystematicIngest**: ingest the `K` source packets; time ingest only.  
+4. **Decode.RepairIngest + Solve**: ingest repairs until `IsComplete`; time ingest + solve.  
+5. **Correctness**: verify recovered bytes equal original (trimmed to `F`). On mismatch → print diff + non‑zero exit.
 
-3) **Decode.SystematicIngest**  
-   - Rent decoder; Begin via inline OTI or `BeginObject(objectId, descriptor)`.  
-   - Ingest only the **K systematic packets** (no decode completion expected).  
-   - Time `decoder.Ingest` loop only. Bytes = `K*T`.
+**Output**:
+- Console matrix (rows: Encode Source, Decode Source, Encode Repair, Decode Repair; cols: sizes).  
+- Timestamped CSV to `./artifacts/Runner-V1V2-YYYYMMDD-HHmm.csv` with medians and `ns/packet`.
 
-4) **Decode.RepairIngest + Solve**  
-   - Continue ingesting **repair** packets until `decoder.IsComplete` turns true (typically at `K'` unique ESIs).  
-   - Split timing into two parts:  
-     a) `Ingest` time for the additional packets.  
-     b) Final `Solve` time (measure the delta between the last `Ingest` call that completes and accessing `decoder.GetObjectSpan()` / completion flag).  
-   - Verify **decoded bytes equal original**; record solve latency separately.
+**Hygiene**:
+- Pin thread (best‑effort), optional `GC.TryStartNoGCRegion` during timed sections.  
+- Pre‑allocate buffers and reuse; **no allocations** in DUT after `Initialize`.
 
-5) **Correctness**  
-   - Compare `decoder.GetObjectSpan()` to `srcBytes.AsSpan(0, F)` and report mismatch (abort).
+**Pseudocode** (top‑level, no args):
 
-### 3.6 Output
-- Console matrix uses message sizes as columns and rows for `Encode Source (Mbps)`, `Decode Source (Mbps)`, `Encode Repair (Mbps)`, `Decode Repair (Mbps)`.
-- Payload Mbps medians populate the matrix; CSV retains per-phase data (`Mode, SizeKiB, SymbolSize, Phase, Packets, Bytes, Payload_Mbps, Packet_Mbps, Median_ns_per_packet`).
-
-### 3.7 Object & Buffer Management
-- Pre‑allocate: source buffer `M` bytes; packet arrays `packets * packetSize`; id arrays; decoded buffer.  
-- Reuse arrays across runs; **no allocations** occur in encode/decode after `Initialize`.  
-- Use the **object pool**: `RentEncoder/ReturnEncoder`, `RentDecoder/ReturnDecoder` for each run.
-
-### 3.8 Switch Mode (A/B)
-- Expose internal static `PerfMode Current` in `RaptorQ_Version1` (single file), or reuse existing indirections.  
-- Runner sets mode via internal call (friend assembly) or via an exposed `RaptorQ_Version1.SetSimdEnabled` plus an internal perf flag compiled into the single file (preferred: runtime enum inside `RaptorQ_Version1` gated by `InternalsVisibleTo("RaptorQ.Runner")`).  
-- **No public API changes.**
-
-### 3.9 Pseudocode (Program.cs)
 ```csharp
-var sizes = ParseSizes("64k,128k,256k,512k,1024k");
-int packetSize = 1280;
-var layout = new FountainHeaderLayout(version: 1, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
-int header = layout.FixedHeaderBytes;
-int T = packetSize - header;
-
-var encOpt = new FountainEncoderOptions(packetSize, layout, emitOtiInBand: true, otiRepeatCount: 1, deterministicSchedule: true, randomSeed: 0x1234UL);
-var decOpt = new FountainDecoderOptions(packetSize, layout, requireOtiOutOfBand: false);
-
-var rq = new RaptorQ_Version1();
-foreach (var M in sizes)
-{
-    var src = new byte[M]; FillDeterministic(src);
-    using var scope = new NoGcScope(); // optional
-
-    // Encode systematic K
-    var enc = rq.RentEncoder(M, encOpt);
-    var desc = enc.BeginObject(objectId: 42u, src);
-    int K = (M + T - 1) / T;
-
-    var sysPkts = RentPacketArray(K, packetSize);
-    var sw = Stopwatch.StartNew();
-    for (int i = 0; i < K; i++)
-        enc.TryWriteNextPacket(sysPkts[i], out _);
-    sw.Stop();
-    Report("Encode.Systematic", ...);
-
-    // Encode repair R
-    var R = K;
-    var repPkts = RentPacketArray(R, packetSize);
-    sw.Restart();
-    for (int i = 0; i < R; i++)
-        enc.TryWriteNextPacket(repPkts[i], out _);
-    sw.Stop();
-    Report("Encode.Repair", ...);
-    rq.ReturnEncoder(enc);
-
-    // Decode systematic ingest
-    var dec = rq.RentDecoder(M, decOpt);
-    var swIngest = Stopwatch.StartNew();
-    for (int i = 0; i < K; i++)
-        dec.Ingest(sysPkts[i], out _);
-    swIngest.Stop();
-    Report("Decode.SystematicIngest", ...);
-
-    // Decode repair ingest + solve
-    bool completed = false;
-    swIngest.Restart();
-    for (int i = 0; i < R && !completed; i++)
-        completed = dec.Ingest(repPkts[i], out _) == DecodeAccept.Completed;
-    swIngest.Stop();
-
-    var solved = dec.IsComplete;
-    var decoded = dec.GetObjectSpan();
-    AssertEqual(src.AsSpan(0, desc.ObjectLength), decoded);
-    Report("Decode.RepairIngest", ...); // ingest time
-    Report("Decode.Solve", ...);        // (swSolve if separated), else 0
-    rq.ReturnDecoder(dec);
-}
+var sizes = new[]{64*1024,128*1024,256*1024,512*1024,1024*1024};
+const int PacketSize = 1280;
+var layout = new FountainHeaderLayout(version:1, includeObjectId:true, includeOtiId:true, includeSequence:true, fpiIsRfc32:true, otiInlineBytes:8);
+var encOpt = new FountainEncoderOptions(PacketSize, layout, emitOtiInBand:true, otiRepeatCount:1, deterministicSchedule:true);
+var decOpt = new FountainDecoderOptions(PacketSize, layout, requireOtiOutOfBand:false);
+foreach (var engine in new IFountain[]{ new RaptorQ_Version1(), new RaptorQ_Version2() })
+  MeasureAll(engine, sizes, encOpt, decOpt);
+PrintMatrixAndWriteCsv();
 ```
 
 ---
 
-## 4) A/B Design & Analysis
+## 4) TestVectorVerifier — argument‑free
 
-- **A**: current GF(256) multiply‑table path + portable SIMD walkdown.  
-- **B**: enhancements such as nibble‑LUT shuffle (`Shuffle`‑based), row‑op unrolling, and tuned elimination order while preserving RFC correctness.  
-- Report medians; gate merges on “B ≥ A” for at least one hot path without unacceptable regressions elsewhere.
+**Project**: `RaptorQ.TestVectorVerifier` (single file `Program.cs`, top‑level).  
+**Inputs**: `Doc/TestVector_Instructions.txt`, `Doc/TestVector_*.txt`, `Doc/dickens.txt` (immutable).  
+**Engine**: **always V1**.
 
----
+**Algorithm**:
+1. Load `Doc/TestVector_Instructions.txt`; enumerate the vector files and required checks.  
+2. Read `Doc/dickens.txt` into a buffer `F` and compute `K = ceil(F/T)` from the header profile.  
+3. For each vector file:
+   - For each vector case, reconstruct the **exact ESI sequence** (systematic first, then repairs as specified).  
+   - Generate symbols from the V1 encoder and compare each byte to the expected hex/bytes in the file.  
+   - Validate **FEC Payload ID** `(SBN:8, ESI:24)` and **OTI** fields (`F,T,Z,Al`) where applicable.  
+4. On mismatch: print file/case/ESI/offset with expected/actual byte and exit non‑zero.  
+5. Print a summary: files, cases, symbols checked, duration; exit `0` if all matched.
 
-## 5) Correctness & Conformance
-
-- Leverage existing unit tests (`RaptorQ.Tests`) for tuple generator, LDPC/HDPC layouts, header conformance.  
-- Add property tests: encode→lossless decode for several `F` and `T` combinations (payload equals original bytes trimmed to `F`).  
-- Future: import authoritative vectors; mark deviations.
-
----
-
-## 6) Performance Hygiene (portable)
-
-- Avoid branches in hot loops; precompute GF tables in `Initialize`; prevent bounds‑check storms via `Unsafe`.  
-- Keep row/column swaps using XOR‑swap with SIMD.  
-- Ensure streaming memory order; unroll small tails (4/2/1).  
-- Maintain **lock‑less** encode/decode; pool only on rent/return.  
+**Output**: console only (human‑friendly, timely).
 
 ---
 
-## 7) Deliverables
+## 5) Tests & conformance (V1)
 
-- `RaptorQ.Runner` console with required metrics & CSV output.  
-- `AGENTS.md`, `IMPLEMENTATION_PLAN.md`, `IMPLEMENTATION_CHECKLIST.md` at repo root.  
-- CI job that builds Runner, executes small matrix of sizes/modes, uploads CSV artifact.
+- Property: encode → randomized loss/shuffle → decode == input (trimmed to `F`).  
+- Unit: tuple generator, degree sampling, FPI read/write, LDPC/HDPC layout, systematic emission.  
+- Robustness: header parsing, dedup states, wrong object id, duplicate ESI.  
+- Soak: rent/return under contention; pool growth bounded; no races.  
+- Vector: `RaptorQ.TestVectorVerifier` (above) must pass on CI.
+
+---
+
+## 6) Performance validation & promotion flow
+
+1. Implement an improvement in **V1** behind a tiny internal switch if useful.  
+2. Verify unit + vectors + property tests.  
+3. Benchmark with Runner (CSV artifact).  
+4. If **V1 ≥ previous V1** and no regressions → **promote to V2** by copying the single file (no deltas).  
+5. Commit V2 with updated header comment referencing the CSV evidence.  
+6. Runner (V1 vs V2) must show **V2 ≥ prior V2** in at least one hot path and not regress elsewhere.
+
+---
+
+## 7) Proposed changes to improve `RaptorQ_Version1`
+
+- **SIMD nibble‑LUT multiply** by constant (two 16‑entry tables, lower/upper nibbles + PSHUFB‑like shuffles) to reduce L1 pressure.  
+- **Tighter tails**: fold 32/16/8/4/2/1 byte tails into the SIMD kernels to limit scalar loop overhead.  
+- **Row‑op fusion**: when eliminating multiple columns, accumulate pending XORs into a SIMD batch per 2–4 columns.  
+- **Pivot scoring**: `score = popcount(row[pivot..]) + λ·(isHdpc)`, choose min; experiment with small λ to bias away from HDPC.  
+- **Cache‑aware layout**: store matrix in row‑major and RHS interleaved chunks to improve write combine during elimination.  
+- **Dedup hashing**: adopt a stronger 32‑bit mix and step by an odd increment to reduce primary clustering.  
+- **NoGC region** during timed loops; ensure clean exit paths even on early termination.  
+- **Disasm audits** in CI to catch unintended de‑vectorization (range checks, hidden copies).
+
+---
+
+## 8) CI/CD
+
+- Jobs: build, tests, **vectors**, Runner (reduced matrix), artifact upload (CSV, traces, disasm).  
+- **Fail** on any post‑`Initialize` allocations (EventPipe), or when vectors fail, or on perf regression vs moving median/baseline.  
+- Enforce **Doc/** immutability via a CI guard (diff check).
+
+---
+
+## 9) Deliverables
+
+- `RaptorQ_Version1.cs` (single file) with improvements behind internal switches where needed.  
+- `RaptorQ_Version2.cs` (promoted after validation).  
+- `RaptorQ.Runner/Program.cs` (argument‑free, top‑level).  
+- `RaptorQ.TestVectorVerifier/Program.cs` (argument‑free, top‑level).  
+- Updated docs: `README.md`, `AGENTS.md`, `IMPLEMENTATION_PLAN.md`, `IMPLEMENTATION_CHECKLIST.md`.  
+- CI that runs tests, vectors, and a small Runner matrix; uploads artifacts.
