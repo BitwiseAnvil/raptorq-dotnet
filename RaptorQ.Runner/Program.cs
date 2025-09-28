@@ -1,19 +1,13 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
-using System.IO;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Threading;
-using RaptorQ;
 
 namespace RaptorQ.Runner;
 
 internal static class Program
 {
-    private const string DefaultSizes = "64k,128k,256k,512k,1024k";
+    private const string DefaultSizes = "64k, 128k, 256k, 512k, 1024k";
     private const int DefaultPacketSize = 1280;
     private const int DefaultRuns = 5;
     private const int DefaultWarmup = 1;
@@ -29,7 +23,6 @@ internal static class Program
     }
 
     internal readonly record struct RunnerOptions(
-        RaptorQ_Version1.PerfMode Mode,
         int PacketSize,
         int[] Sizes,
         int Runs,
@@ -90,23 +83,6 @@ internal static class Program
                 values[key] = value;
             }
 
-            var envMode = Environment.GetEnvironmentVariable("RAPTORQ_PERF_MODE");
-            RaptorQ_Version1.PerfMode mode = RaptorQ_Version1.PerfMode.A_Baseline;
-            if (!string.IsNullOrEmpty(envMode) && !TryParseMode(envMode, out mode))
-            {
-                Console.Error.WriteLine($"Environment variable RAPTORQ_PERF_MODE='{envMode}' is invalid. Expected 'A' or 'B'.");
-                return false;
-            }
-
-            if (values.TryGetValue("mode", out string? modeValue))
-            {
-                if (!TryParseMode(modeValue, out mode))
-                {
-                    Console.Error.WriteLine($"Invalid --mode '{modeValue}'. Expected 'A' or 'B'.");
-                    return false;
-                }
-            }
-
             int packetSize = DefaultPacketSize;
             if (values.TryGetValue("packet-size", out string? packetSizeValue))
             {
@@ -157,7 +133,7 @@ internal static class Program
                 return false;
             }
 
-            options = new RunnerOptions(mode, packetSize, sizes!, runs, warmup, csvPath, pinThread, disableSimd, gcNoRegion);
+            options = new RunnerOptions(packetSize, sizes!, runs, warmup, csvPath, pinThread, disableSimd, gcNoRegion);
             return true;
         }
 
@@ -179,26 +155,6 @@ internal static class Program
             Console.WriteLine("  --pin true|false           Pin current thread to single core (default false).");
             Console.WriteLine("  --disable-simd true|false  Disable SIMD pipeline (default false).");
             Console.WriteLine("  --gc-no-region true|false  Use GC.TryStartNoGCRegion during runs (default false).");
-        }
-
-        private static bool TryParseMode(string value, out RaptorQ_Version1.PerfMode mode)
-        {
-            if (string.Equals(value, "A", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(value, "Baseline", StringComparison.OrdinalIgnoreCase))
-            {
-                mode = RaptorQ_Version1.PerfMode.A_Baseline;
-                return true;
-            }
-
-            if (string.Equals(value, "B", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(value, "Optimized", StringComparison.OrdinalIgnoreCase))
-            {
-                mode = RaptorQ_Version1.PerfMode.B_Optimized;
-                return true;
-            }
-
-            mode = RaptorQ_Version1.PerfMode.A_Baseline;
-            return false;
         }
 
         private static bool TryParseSizes(string value, out int[]? sizes)
@@ -301,8 +257,6 @@ internal static class PerfHarness
         "Decode.Solve"
     };
 
-    private static string ModeToken(RaptorQ_Version1.PerfMode mode) => mode == RaptorQ_Version1.PerfMode.B_Optimized ? "B" : "A";
-
     public static bool Execute(in Program.RunnerOptions options)
     {
         if (options.Sizes.Length == 0)
@@ -321,7 +275,6 @@ internal static class PerfHarness
         }
 
         RaptorQ_Version1.SetSimdEnabled(!options.DisableSimd);
-        RaptorQ_Version1.SetPerfMode(options.Mode);
 
         if (options.PinThread)
         {
@@ -412,7 +365,7 @@ internal static class PerfHarness
         }
 
         Console.WriteLine();
-        Console.WriteLine($"Mode: {ModeToken(options.Mode)} | PacketSize: {options.PacketSize} bytes | SymbolSize: {symbolSize} bytes");
+        Console.WriteLine($"PacketSize: {options.PacketSize} bytes | SymbolSize: {symbolSize} bytes");
         Console.WriteLine($"Runs: {options.Runs} | Warmup: {options.Warmup}");
         Console.WriteLine();
 
@@ -551,7 +504,7 @@ internal static class PerfHarness
 
                         if (!recovered.Slice(0, checked((int)descriptor.ObjectLength)).SequenceEqual(srcBuffer.AsSpan(0, checked((int)descriptor.ObjectLength))))
                         {
-                            Console.Error.WriteLine($"Decoded bytes mismatch (mode {options.Mode}, size {sizeKiB} KiB).");
+                            Console.Error.WriteLine($"Decoded bytes mismatch, size {sizeKiB} KiB).");
                             return false;
                         }
                     }
@@ -582,7 +535,7 @@ internal static class PerfHarness
 
                                 if (!recovered.Slice(0, checked((int)descriptor.ObjectLength)).SequenceEqual(srcBuffer.AsSpan(0, checked((int)descriptor.ObjectLength))))
                                 {
-                                    Console.Error.WriteLine($"Decoded bytes mismatch (mode {options.Mode}, size {sizeKiB} KiB).");
+                                    Console.Error.WriteLine($"Decoded bytes mismatch (size {sizeKiB} KiB).");
                                     return false;
                                 }
 
@@ -593,7 +546,7 @@ internal static class PerfHarness
 
                     if (!completed)
                     {
-                        Console.Error.WriteLine($"Decoder did not complete for size {sizeKiB} KiB (mode {options.Mode}).");
+                        Console.Error.WriteLine($"Decoder did not complete for size {sizeKiB} KiB.");
                         return false;
                     }
 
@@ -622,7 +575,7 @@ internal static class PerfHarness
         foreach (string phase in PhaseOrder)
         {
             PhaseAccumulator accumulator = phaseMap[phase];
-            ResultRow row = accumulator.BuildResult(ModeToken(options.Mode), sizeKiB, symbolSize);
+            ResultRow row = accumulator.BuildResult(sizeKiB, symbolSize);
             phaseResults[phase] = row;
             csv?.WriteRow(row);
         }
@@ -706,8 +659,7 @@ internal static class PerfHarness
         {
             string line = string.Format(
                 CultureInfo.InvariantCulture,
-                "{0},{1},{2},{3},{4:0.###},{5:0.###},{6:0.######},{7:0.######},{8:0.###}",
-                row.Mode,
+                "{0},{1},{2},{3:0.###},{4:0.###},{5:0.######},{6:0.######},{7:0.###}",
                 row.SizeKiB,
                 row.SymbolSize,
                 row.Phase,
@@ -726,7 +678,6 @@ internal static class PerfHarness
     }
 
     private readonly record struct ResultRow(
-        string Mode,
         int SizeKiB,
         int SymbolSize,
         string Phase,
@@ -786,10 +737,9 @@ internal static class PerfHarness
             _elapsedSeconds.Add(elapsedSeconds);
         }
 
-        public ResultRow BuildResult(string mode, int sizeKiB, int symbolSize)
+        public ResultRow BuildResult(int sizeKiB, int symbolSize)
         {
             return new ResultRow(
-                mode,
                 sizeKiB,
                 symbolSize,
                 Phase,

@@ -33,7 +33,7 @@
 - `Simd.Xor/Copy/Clear` (done; re‑audit alignment/tails).
 - `Simd.MulInPlace` (GF(256) mul by const) and `Simd.MulAddByConst` (fused multiply‑add).
 
-**Proposals** (toggleable in V1 via internal `PerfMode` while measuring V1 only; promotion to V2 after validation):
+**Proposals**
 1) **Nibble‑LUT shuffle** multiply‑by‑constant path (decreases table traffic vs 64 KiB row lookups on some CPUs).  
 2) **Row‑op unroll** for solver: unroll small, cache‑resident loops; hoist `factor==1` to pure XOR.  
 3) **Pivot heuristic** tuning: choose minimum weight, prefer non‑HDPC rows on ties to reduce fill‑in.  
