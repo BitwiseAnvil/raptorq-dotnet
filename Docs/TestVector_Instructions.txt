@@ -1,0 +1,35 @@
+Using the RaptorQ (RFC 6330) Test Vectors
+
+Goal. Verify that your RaptorQ implementation, when given dickens.txt as input, produces exactly the same T‑byte encoding symbols (by ESI) as listed in each TestVector file. The vectors list all symbols for one source block: the first K source symbols, then the repair symbols. 
+
+File format
+Each TestVector file contains:
+
+	A header with
+	Number of Source Symbols = K
+	Symbol size = T (bytes per symbol)
+	Number of Repair Symbol = R (so N = K + R). Example headers: K=1024, T=256, R=2048; K=8192, T=32, R=21808. 
+		Trust the header. Filenames are hints only (e.g., TestVector_1’s header sets T=246—use 246 even though the filename ends with T256). 
+
+	Many lines of the form
+		esi: <ESI> |sym| |<payload>|
+		where <ESI> is zero‑based (zero‑padded for readability). 
+
+Payload representation
+	For ESI < K (source symbols): the payload is literal text—exactly T bytes from dickens.txt (e.g., the opening lines). 
+	For ESI ≥ K (repair symbols): the payload is T bytes printed as space‑separated hex pairs (e.g., at esi: 1024 in the 1024/256/2048 set). 
+
+How to use the vectors (per file)
+	Read K, T, R from the header. (Do not rely on the filename.) 
+	Build the source block S[0..K‑1] from dickens.txt. Read the file as raw bytes (no transcoding) and partition into K consecutive chunks of exactly T bytes. These must match the esi: 0..K‑1 payload lines byte‑for‑byte. 
+	Generate encoding symbols with your RFC 6330 encoder using S and T.
+		For ESI < K, the symbol equals S[ESI].
+		For ESI ≥ K, compute the corresponding repair symbol.
+	Compare outputs.
+		If a payload line is text, compare its bytes directly.
+		If it is hex, parse the hex pairs to bytes, then compare.
+		All listed ESI must match exactly.
+
+Notes
+	Match by the integer ESI (ordering in the file is ascending, but matching must be by ESI). 
+	The vectors include both the source‑symbol text slices and the repair symbols for the same block (e.g., 1024 sources followed by 2048 repairs in the 1024/256/2048 set). 
