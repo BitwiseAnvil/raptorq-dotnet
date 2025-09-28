@@ -249,6 +249,49 @@ public sealed class SimdTests
         Assert.Equal(expected, values);
     }
 
+    [Theory]
+    [InlineData(1024)]
+    [InlineData(4096)]
+    public void MultiplyAdd_LongBuffers_MatchReference(int length)
+    {
+        using var guard = SimdStateGuard.Override(true);
+
+        byte[] destination = CreateSequentialBytes(length, 0x42);
+        byte[] source = CreateSequentialBytes(length, 0xC7);
+        byte factor = 173;
+        byte[] expected = (byte[])destination.Clone();
+
+        for (int i = 0; i < expected.Length; i++)
+        {
+            expected[i] ^= RaptorQ_Version1.GaloisField256Multiply(source[i], factor);
+        }
+
+        RaptorQ_Version1.MultiplyAdd(destination, source, factor);
+
+        Assert.Equal(expected, destination);
+    }
+
+    [Theory]
+    [InlineData(1024)]
+    [InlineData(4096)]
+    public void MultiplyInPlace_LongBuffers_MatchReference(int length)
+    {
+        using var guard = SimdStateGuard.Override(true);
+
+        byte[] data = CreateSequentialBytes(length, 0x3D);
+        byte factor = 91;
+        byte[] expected = new byte[data.Length];
+
+        for (int i = 0; i < data.Length; i++)
+        {
+            expected[i] = RaptorQ_Version1.GaloisField256Multiply(data[i], factor);
+        }
+
+        RaptorQ_Version1.SymbolMultiply(data, factor);
+
+        Assert.Equal(expected, data);
+    }
+
     private static byte[] CreateSequentialBytes(int length, int seed)
     {
         var buffer = new byte[length];

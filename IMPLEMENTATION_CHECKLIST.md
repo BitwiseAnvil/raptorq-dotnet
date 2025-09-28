@@ -16,7 +16,7 @@
 - [ ] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
 - [ ] `SymbolXor`, `MultiplyAdd`, `SymbolMultiply`, solver row ops use `Simd` helpers.
 - [ ] **GF(256) 64 KiB** multiply table built once and reused by encoder/decoder.
-- [ ] nibble‑LUT shuffle path.
+- [x] nibble‑LUT shuffle path.
 
 ## D. Conformance & correctness (V1)
 - [ ] Unit tests: tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction.
@@ -57,3 +57,5 @@
 - 2025-09-28 (assistant): Strengthened decoder dedup hashing with odd-step probing and added clustering unit test.
 
 - 2025-09-29 (assistant): Added regression tests comparing SIMD-enabled and scalar HDPC row generation and targeted multiply-in-place scenarios.
+
+- 2025-09-29 (assistant): Added nibble-LUT SIMD multiply path with vector walkdown and long-buffer regression tests.
