@@ -410,7 +410,9 @@ public partial class RaptorQ_Version1 : IFountain
             for (int i = 0; i < setSize; i++) _esiSet[i] = -1;
             _esiMask = setSize - 1;
 
-            _decodedObject = new byte[maxObjectBytes];
+            int decodedCapacity = checked(K_max * _T);
+            _decodedObject = new byte[decodedCapacity];
+
             _initialized = true;
             Reset();
         }
@@ -2294,4 +2296,3 @@ public partial class RaptorQ_Version1 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
-

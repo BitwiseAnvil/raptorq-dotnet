@@ -21,7 +21,7 @@
 
 ## D. Conformance & Correctness
 - [ ] Unit tests for tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction pass.
-- [ ] Property test: encode → decode == original bytes (trimmed to `F`) for representative `F` and `T`.
+- [x] Property test: encode → decode == original bytes (trimmed to `F`) for representative `F` and `T`.
 - [ ] Systematic flag test: first `K` ESIs map to **source** symbols.
 - [ ] Decoder states validated: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed`.
 
@@ -56,3 +56,4 @@
 - **Payload Mbps** = `(payloadBytes / seconds) * 8 / 1_000_000`.  
 - **Packet Mbps**  = `((payloadBytes + headerBytesPerPacket * packetCount) / seconds) * 8 / 1_000_000`.  
 - Report medians over `--runs`. Warm‑ups (`--warmup`) are not included in statistics.
+
