@@ -48,7 +48,7 @@
 ## 3) Runner (V1 vs V2 comparison) — argument‑free
 
 **Project**: `RaptorQ.Runner` (single file `Program.cs`, top‑level).  
-**Behavior**: No CLI. Defaults are compiled in; optional environment overrides are allowed.
+**Behavior**: No CLI. Defaults are compiled in; Environment variables are not allowed.
 
 **Defaults**:
 - `PacketSize=1280`  

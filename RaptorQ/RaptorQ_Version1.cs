@@ -8,50 +8,9 @@ namespace RaptorQ;
 
 public partial class RaptorQ_Version1 : IFountain
 {
-    private readonly ConcurrentQueue<FountainEncoderV1> _encoderPool = new();
-    private readonly ConcurrentQueue<FountainDecoderV1> _decoderPool = new();
+    private readonly ConcurrentQueue<IFountainEncoder> _encoderPool = new();
+    private readonly ConcurrentQueue<IFountainDecoder> _decoderPool = new();
     private static byte[]? s_galoisMultiplyTable;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static byte[] GetGaloisMultiplyTable()
-    {
-        return Volatile.Read(ref s_galoisMultiplyTable) ?? EnsureGaloisFieldMultiplyTable();
-    }
-
-    private static byte[] EnsureGaloisFieldMultiplyTable()
-    {
-        var existing = Volatile.Read(ref s_galoisMultiplyTable);
-        if (existing is not null)
-        {
-            return existing;
-        }
-
-        byte[] created = CreateGaloisFieldMultiplyTable();
-        byte[]? prior = Interlocked.CompareExchange(ref s_galoisMultiplyTable, created, null);
-        return prior ?? created;
-    }
-
-    private static byte[] CreateGaloisFieldMultiplyTable()
-    {
-        byte[] table = new byte[256 * 256];
-        for (int left = 1; left < 256; left += 1)
-        {
-            int leftIndex = left << 8;
-            int leftLog = Rfc6330Tables.OctLog[left];
-            for (int right = 1; right < 256; right += 1)
-            {
-                int logSum = leftLog + Rfc6330Tables.OctLog[right];
-                if (logSum >= GaloisField256GeneratorOrder)
-                {
-                    logSum -= GaloisField256GeneratorOrder;
-                }
-
-                table[leftIndex | right] = Rfc6330Tables.OctExp[logSum];
-            }
-        }
-
-        return table;
-    }
 
     public IFountainEncoder RentEncoder(int maxObjectBytes, in FountainEncoderOptions options)
     {
@@ -71,12 +30,12 @@ public partial class RaptorQ_Version1 : IFountain
             throw new ArgumentNullException(nameof(encoder));
         }
 
-        if (encoder is not FountainEncoderV1 concrete)
+        if (encoder is not FountainEncoderV1)
         {
             throw new ArgumentException("Encoder instance was not created by this implementation.", nameof(encoder));
         }
 
-        _encoderPool.Enqueue(concrete);
+        _encoderPool.Enqueue(encoder);
     }
 
     public IFountainDecoder RentDecoder(int maxObjectBytes, in FountainDecoderOptions options)
@@ -97,13 +56,13 @@ public partial class RaptorQ_Version1 : IFountain
             throw new ArgumentNullException(nameof(decoder));
         }
 
-        if (decoder is not FountainDecoderV1 concrete)
+        if (decoder is not FountainDecoderV1)
         {
             throw new ArgumentException("Decoder instance was not created by this implementation.", nameof(decoder));
         }
 
-        concrete.Reset();
-        _decoderPool.Enqueue(concrete);
+        decoder.Reset();
+        _decoderPool.Enqueue(decoder);
     }
 
     public static void SetSimdEnabled(bool enabled) => Simd.SetEnabled(enabled);
@@ -465,7 +424,6 @@ public partial class RaptorQ_Version1 : IFountain
             if (!_initialized) throw new InvalidOperationException("Initialize first.");
             if (packet.Length != _packetSize) { info = default; return DecodeAccept.IgnoredBadHeader; }
 
-            // Parse header (Version, Flags, optional IDs, FPI, inline OTI reserved area)
             byte version = packet[0];
             var flags = (FountainHeaderFlags)packet[1];
             if (version != _opt.HeaderLayout.Version) { info = default; return DecodeAccept.IgnoredBadHeader; }
@@ -780,6 +738,47 @@ public partial class RaptorQ_Version1 : IFountain
                 return value;
             }
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static byte[] GetGaloisMultiplyTable()
+    {
+        return Volatile.Read(ref s_galoisMultiplyTable) ?? EnsureGaloisFieldMultiplyTable();
+    }
+
+    private static byte[] EnsureGaloisFieldMultiplyTable()
+    {
+        var existing = Volatile.Read(ref s_galoisMultiplyTable);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        byte[] created = CreateGaloisFieldMultiplyTable();
+        byte[]? prior = Interlocked.CompareExchange(ref s_galoisMultiplyTable, created, null);
+        return prior ?? created;
+    }
+
+    private static byte[] CreateGaloisFieldMultiplyTable()
+    {
+        byte[] table = new byte[256 * 256];
+        for (int left = 1; left < 256; left += 1)
+        {
+            int leftIndex = left << 8;
+            int leftLog = Rfc6330Tables.OctLog[left];
+            for (int right = 1; right < 256; right += 1)
+            {
+                int logSum = leftLog + Rfc6330Tables.OctLog[right];
+                if (logSum >= GaloisField256GeneratorOrder)
+                {
+                    logSum -= GaloisField256GeneratorOrder;
+                }
+
+                table[leftIndex | right] = Rfc6330Tables.OctExp[logSum];
+            }
+        }
+
+        return table;
     }
 
     // =========================

@@ -75,8 +75,7 @@ pwsh> dotnet run --project RaptorQ.Runner -c Release
 - validates `decoded == original` byte‑for‑byte for every data point;
 - writes a timestamped CSV under `./artifacts/` for offline A/B analysis.
 
-> **Note**: While the console is **argument‑free**, you may override defaults with **environment variables**
-> (optional): `RAPTORQ_SIZES`, `RAPTORQ_PACKET_SIZE`, `RAPTORQ_RUNS`, `RAPTORQ_WARMUP`.
+> **Note**: While the console is **argument‑free**. **environment variables** are not allowed.
 
 ### 2) Conformance against official vectors (TestVectorVerifier — argument‑free)
 

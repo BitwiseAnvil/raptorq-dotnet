@@ -30,7 +30,7 @@ public interface IFountainEncoder
 public interface IFountainDecoder
 {
     void Initialize(int maxObjectBytes, in FountainDecoderOptions options);
-    void BeginObject(uint objectId, in FountainDescriptor descriptor); // optional if inline OTI used
+    void BeginObject(uint objectId, in FountainDescriptor descriptor);
     DecodeAccept Ingest(ReadOnlySpan<byte> packet, out FountainPacketInfo info);
     bool IsComplete { get; }
     ReadOnlySpan<byte> GetObjectSpan();
