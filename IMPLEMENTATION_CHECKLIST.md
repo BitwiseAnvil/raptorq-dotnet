@@ -19,7 +19,7 @@
 - [x] nibble‑LUT shuffle path.
 
 ## D. Conformance & correctness (V1)
-- [ ] Unit tests: tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction.
+- [x] Unit tests: tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction.
 - [ ] Property tests: encode → decode == original (trimmed to `F`) across representative `F` and `T`.
 - [ ] Systematic: first `K` ESIs map to **source** symbols.
 - [ ] Decoder states: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed`.
@@ -62,3 +62,7 @@
 
 
 - 2025-09-30 (assistant): Extended SIMD multiply helpers with Vector64 stage, mirrored to V2, and reran release build/tests to confirm parity.
+
+
+- 2025-09-30 (assistant): Verified unit test coverage for tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction and confirmed via dotnet test Release run (52 passing).
+
