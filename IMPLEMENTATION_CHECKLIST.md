@@ -26,12 +26,12 @@
 - [x] **Vectors**: `RaptorQ.TestVectorVerifier` passes for all `Doc/TestVector_*.txt` using `Doc/dickens.txt`. (Tool implemented; current V1 build reports mismatches for repair symbols.)
 
 ## E. Runner (V1 vs V2) — Required features
-- [ ] Argument‑free, top‑level single‑file `Program.cs`.
-- [ ] Defaults baked in: (PacketSize=1280, sizes 64k..1024k, runs 5, warmup 1). 
-- [ ] Uses `IFountain` pool; **no allocations** in DUT after `Initialize`.
-- [ ] Console output shows new improved and correct payload‑throughput Console matrix for both Version 1 and Version 2.
-- [ ] Verifies **decoded bytes equal original** for each size/engine; failure aborts run.
-- [ ] Warm‑up excluded; medians printed; CPU pinning and optional NoGC region supported.
+- [x] Argument-free, top-level single-file `Program.cs`.
+- [x] Defaults baked in: (PacketSize=1280, sizes 64k..1024k, runs 5, warmup 1). 
+- [x] Uses `IFountain` pool; **no allocations** in DUT after `Initialize`.
+- [x] Console output shows new improved and correct payload-throughput Console matrix for both Version 1 and Version 2.
+- [x] Verifies **decoded bytes equal original** for each size/engine; failure aborts run.
+- [x] Warm-up excluded; medians printed; CPU pinning and optional NoGC region supported.
 
 ## F. Performance & promotion
 - [ ] Baseline **V1** numbers captured; **V2** ≥ **V1** on key kernels and end‑to‑end medians.
@@ -50,4 +50,9 @@
 - [ ] Docstrings/comments reference **RFC 6330 + Errata 5548** as normative.
 
 ---
+
+
+### Change Log
+- 2025-09-28 (assistant): Refactored RaptorQ.Runner to be argument-free, emit V1 vs V2 matrix, and auto-capture CSV artifacts.
+
 

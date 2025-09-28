@@ -916,19 +916,10 @@ public partial class RaptorQ_Version2 : IFountain
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    internal static int TranslateEncodingSymbolId(in RaptorQParameterSet parameters, int encodingSymbolId)
+    internal static int TranslateEncodingSymbolId(in RaptorQParameterSet p, int esi)
     {
-        if (encodingSymbolId < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(encodingSymbolId), encodingSymbolId, "Encoding Symbol ID must be non-negative.");
-        }
-
-        if (encodingSymbolId < parameters.K)
-        {
-            return encodingSymbolId;
-        }
-
-        return encodingSymbolId + (parameters.KPrime - parameters.K);
+        if (esi < 0) throw new ArgumentOutOfRangeException(nameof(esi), esi, "ESI must be non-negative.");
+        return esi < p.K ? esi : esi + (p.KPrime - p.K);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -2255,6 +2246,18 @@ public partial class RaptorQ_Version2 : IFountain
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void SimdCopy(Span<byte> destination, ReadOnlySpan<byte> source)
+    {
+        Simd.Copy(destination, source);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void SimdClear(Span<byte> destination)
+    {
+        Simd.Clear(destination);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void SymbolMultiply(Span<byte> destination, byte factor)
     {
         Simd.MulInPlace(destination, factor);
@@ -2314,3 +2317,5 @@ public partial class RaptorQ_Version2 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
+
+
