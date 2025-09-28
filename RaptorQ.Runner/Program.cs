@@ -163,7 +163,7 @@ internal static class Program
         private static bool IsHelp(string argument)
         {
             return string.Equals(argument, "--help", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(argument, "-h", StringComparison.OrdinalIgnoreCase); 
+                   string.Equals(argument, "-h", StringComparison.OrdinalIgnoreCase);
         }
 
         private static void PrintUsage()
@@ -572,12 +572,32 @@ internal static class PerfHarness
 
     private static void PrintHeader()
     {
-        Console.WriteLine($"{Format("Mode", 6)}{Format("SizeKiB", 10)}{Format("SymbolSize", 12)}{Format("Phase", 24)}{Format("Packets", 12)}{Format("Bytes", 14)}{Format("Payload_Mbps", 18)}{Format("Packet_Mbps", 18)}{Format("Median_ns_per_packet", 24)}");
+        // Add a single space between columns so adjacent numeric fields don't appear concatenated.
+        Console.WriteLine(
+            $"{Format("Mode", 6)} " +
+            $"{Format("SizeKiB", 10)} " +
+            $"{Format("SymbolSize", 12)} " +
+            $"{Format("Phase", 24)} " +
+            $"{Format("Packets", 12)} " +
+            $"{Format("Bytes", 14)} " +
+            $"{Format("Payload_Mbps", 18)} " +
+            $"{Format("Packet_Mbps", 18)} " +
+            $"{Format("Median_ns_per_packet", 24)}");
     }
 
     private static void PrintRow(in ResultRow row)
     {
-        Console.WriteLine($"{Format(row.Mode, 6)}{Format(row.SizeKiB, 10)}{Format(row.SymbolSize, 12)}{Format(row.Phase, 24)}{FormatNumber(row.Packets, 12)}{FormatNumber(row.Bytes, 14)}{Format(row.PayloadMbps.ToString("F3", CultureInfo.InvariantCulture), 18)}{Format(row.PacketMbps.ToString("F3", CultureInfo.InvariantCulture), 18)}{Format(row.NsPerPacket.ToString("F3", CultureInfo.InvariantCulture), 24)}");
+        // Use one space between columns and right-align numeric values.
+        Console.WriteLine(
+            $"{Format(row.Mode, 6)} " +
+            $"{FormatNumber(row.SizeKiB, 10)} " +
+            $"{FormatNumber(row.SymbolSize, 12)} " +
+            $"{Format(row.Phase, 24)} " +
+            $"{FormatNumber(row.Packets, 12)} " +
+            $"{FormatNumber(row.Bytes, 14)} " +
+            $"{FormatFloat(row.PayloadMbps, 18, 3)} " +
+            $"{FormatFloat(row.PacketMbps, 18, 3)} " +
+            $"{FormatFloat(row.NsPerPacket, 24, 3)}");
     }
 
     private static string Format(object value, int width)
@@ -609,6 +629,16 @@ internal static class PerfHarness
             return text;
         }
 
+        return text.PadLeft(width);
+    }
+
+    private static string FormatFloat(double value, int width, int decimals = 3)
+    {
+        string text = value.ToString("F" + decimals, CultureInfo.InvariantCulture);
+        if (text.Length >= width)
+        {
+            return text;
+        }
         return text.PadLeft(width);
     }
 
@@ -795,4 +825,3 @@ internal static class CpuAffinityHelper
         High = 0x00000080
     }
 }
-
