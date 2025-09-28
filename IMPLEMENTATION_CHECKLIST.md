@@ -1,8 +1,5 @@
 # IMPLEMENTATION_CHECKLIST.md
 
-> **Merge only when every box is ticked. Attach evidence (perf CSVs, allocation traces, disasm diffs) to the PR.**  
-> **Updated**: 2025-09-28 03:54 UTC
-
 ## A. Guard rails
 - [ ] `RaptorQ/PublicAPI.cs` untouched (diff check).
 - [ ] `Doc/` (or `Docs/`) contents untouched (diff check) — **immutable** inputs.
@@ -19,7 +16,7 @@
 - [ ] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
 - [ ] `SymbolXor`, `MultiplyAdd`, `SymbolMultiply`, solver row ops use `Simd` helpers.
 - [ ] **GF(256) 64 KiB** multiply table built once and reused by encoder/decoder.
-- [ ] Optional nibble‑LUT shuffle path implemented behind a guarded switch in **V1** (to be promoted to **V2** after validation).
+- [ ] nibble‑LUT shuffle path.
 
 ## D. Conformance & correctness (V1)
 - [ ] Unit tests: tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction.
@@ -30,11 +27,9 @@
 
 ## E. Runner (V1 vs V2) — Required features
 - [ ] Argument‑free, top‑level single‑file `Program.cs`.
-- [ ] Defaults baked in: `--none--` (PacketSize=1280, sizes 64k..1024k, runs 5, warmup 1).  
-      *(Optional: environment variables to override for lab runs.)*
+- [ ] Defaults baked in: (PacketSize=1280, sizes 64k..1024k, runs 5, warmup 1). 
 - [ ] Uses `IFountain` pool; **no allocations** in DUT after `Initialize`.
-- [ ] Console output shows payload‑throughput matrix (Encode Source, Decode Source, Encode Repair, Decode Repair).
-- [ ] CSV output with per‑phase medians (packets, bytes, Payload/Packet Mbps, median ns/packet) under `./artifacts/`.
+- [ ] Console output shows new improved and correct payload‑throughput Console matrix for both Version 1 and Version 2.
 - [ ] Verifies **decoded bytes equal original** for each size/engine; failure aborts run.
 - [ ] Warm‑up excluded; medians printed; CPU pinning and optional NoGC region supported.
 
@@ -55,20 +50,3 @@
 - [ ] Docstrings/comments reference **RFC 6330 + Errata 5548** as normative.
 
 ---
-
-## Notes on throughput calculations
-
-- **Payload Mbps** = `(payloadBytes / seconds) * 8 / 1_000_000`.  
-- **Packet Mbps**  = `((payloadBytes + headerBytesPerPacket * packetCount) / seconds) * 8 / 1_000_000`.  
-- Report **medians** over the measured runs; exclude warm‑ups.  
-- Print both; **Payload Mbps** is the primary metric.
-
----
-
-## Environment variable overrides (optional)
-
-Even though the tools are argument‑free, you may optionally configure lab runs via environment variables:
-
-- `RAPTORQ_SIZES` — e.g., `64k,128k,256k,512k,1024k,2048k`  
-- `RAPTORQ_PACKET_SIZE` — e.g., `1280`  
-- `RAPTORQ_RUNS` / `RAPTORQ_WARMUP` — e.g., `5` / `1`

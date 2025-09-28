@@ -1,7 +1,6 @@
 # AGENTS.md
 
 > **Project**: RaptorQ‑CSharp (RFC 6330 + Errata 5548; single‑file engine `RaptorQ_Version1.cs`)  
-> **Updated**: 2025-09-28 03:54 UTC
 
 ## Non‑negotiables (must hold at all times)
 
@@ -17,74 +16,64 @@
 
 ---
 
-## Team of Agents (roles, inputs, outputs, gates)
+## Requirements
 
-### 1) Program Lead (PL)
+### 1) Non‑Negotiables
 **Goal**: Own delivery and guard non‑negotiables.  
 **Gate**: Reject any change touching `PublicAPI.cs` or `Doc/` and any hot‑path allocation.
 
-### 2) RFC Conformance Agent (RCA)
+### 2) RFC Conformance
 **Goal**: Enforce exact RFC 6330 (with Errata) semantics.  
 **Focus**: `{J,S,H,W,K',P,P1,B,U}`, degree distribution, tuple gen, LDPC/HDPC/encoding row order, **FEC Payload ID (SBN:8,ESI:24)**, OTI (`F,T,Z,Al`), systematic emission.  
 **Gate**: *Conformance green* (unit + vectors).
 
-### 3) Pooling & Public API Agent (PPA)
+### 3) Pooling & Public API
 **Goal**: Maintain `IFountain` pools without touching `PublicAPI.cs`.  
 **Gate**: Multi‑thread soak under contention shows no races/leaks.
 
-### 4) Zero‑Alloc & Lock‑less Agent (ZLA)
+### 4) Zero‑Alloc & Lock‑less
 **Goal**: Prove zero allocations after `Initialize`.  
 **Gate**: CI fails on any post‑`Initialize` allocation (EventPipe/GC).
 
-### 5) Vectorization & Intrinsics Agent (VIA)
+### 5) Vectorization & Intrinsics
 **Goal**: Portable SIMD with Vector512‑first walkdown.  
 **Gate**: New kernels match baseline bit‑for‑bit and lift medians.
 
-### 6) Matrix Solver Agent (MSA)
+### 6) Matrix Solver
 **Goal**: Optimize `SolveLinearSystem` over GF(256).  
 **Gate**: Bit‑identical results vs baseline; better `ns/packet`.
 
-### 7) Decoder Robustness Agent (DRA)
+### 7) Decoder Robustness
 **Goal**: Ingest/dedup correctness; fuzz resilience.  
 **Gate**: Zero crashes; correct `DecodeAccept` states.
 
-### 8) Test & Vectors Agent (TVA)
+### 8) Test & Vectors
 **Goal**: Reproducible verification.  
 **Gate**: Property tests + vectors green on CI.
 
-### 9) CI/CD Agent (CIA)
+### 9) CI/CD
 **Goal**: Guardrails + trending.  
 **Gate**: Disasm diff no de‑vectorization; perf regressions blocked.
 
-### 10) A/B Performance Agent (ABA)
+### 10) A/B Performance
 **Goal**: Define comparisons **V1 vs V2**.  
 **Gate**: V2 ≥ V1 on median for ≥1 hot path w/o regressions elsewhere.
 
-### 11) Runner & Telemetry Agent (RTA)
+### 11) Runner & Telemetry
 **Goal**: Deliver **argument‑free** `RaptorQ.Runner` (top‑level `Program.cs`) that compares throughput between **V1** and **V2**.  
 **Must**:
 - Fixed defaults: `PacketSize=1280`, sizes `64k..1024k`, `Runs=5`, `Warmup=1`.
-- Print a matrix (columns = sizes; rows = Encode Source, Decode Source, Encode Repair, Decode Repair).  
+- Print a matrix.
 - Validate `decoded==original` for every run.  
-- Emit timestamped CSV artifact to `./artifacts/`.  
 - Use pools; no allocations in DUT after `Initialize`; pin CPU; optional NoGC region.  
-**Note**: Environment variables may override defaults; no CLI args.
 
-### 12) TestVector Verifier Agent (TVVA) ★
+### 12) TestVector Verifier
 **Goal**: Deliver **argument‑free** `RaptorQ.TestVectorVerifier` (top‑level single‑file `Program.cs`).  
 **Must**:
 - Load instructions from `Doc/TestVector_Instructions.txt`.  
 - Validate **all** `Doc/TestVector_*.txt` vectors using `Doc/dickens.txt`.  
 - Check symbol bytes, **FEC Payload ID**, inline **OTI**, and sequencing rules.  
 - Print usable progress + first‑failure diffs; exit non‑zero on any mismatch.
-
----
-
-## Interfaces & sequencing
-
-- **RCA ↔ MSA/VIA**: Semantics sign‑off precedes SIMD or solver rollouts.  
-- **RTA/ABA ↔ CIA**: Runner produces CSVs; CI ingests them for trends.  
-- **TVA/TVVA ↔ RCA**: Reference vectors + tests gate every change.
 
 ---
 
@@ -100,7 +89,9 @@
 
 ---
 
-## Build & run (developer quick refs)
+## Build & run
+
+Build and Run on Windows using Powershell
 
 ```powershell
 # Build everything

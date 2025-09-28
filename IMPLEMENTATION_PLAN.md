@@ -4,14 +4,13 @@
 > speedups, then **manually promote** to `RaptorQ_Version2`. Deliver two **argument‑free**, top‑level consoles:
 > **Runner** (V1 vs V2 throughput) and **TestVectorVerifier** (validates Doc/TestVector_*.txt).  
 > **Ground rules**: `PublicAPI.cs` frozen, `Doc/` immutable, zero post‑`Initialize` allocations, lock‑less hot paths.
-
-**Updated**: 2025-09-28 03:54 UTC
+> **Environment Variables & Argments**: Do not implement them, never use them, hard code defaults instead. Remove them if the exists.
 
 ---
 
 ## 0) Targets & invariants
 
-- **Runtime**: .NET 8/9.  
+- **Runtime**: .NET 9.  
 - **Profiles**: Z=1 (single source block) to keep `T` constant for MTU‑friendly packetization.  
 - **SIMD**: Vector512‑first walkdown (512→256→128→64→32→16→8→4→2→1), no `IsSupported` checks; the JIT lowers safely.  
 - **OTI & headers**: Inline OTI (8 bytes: `F,T,Z,Al`) may appear on early packets; **FEC Payload ID** is RFC 6330 (SBN:8, ESI:24).  
@@ -65,9 +64,24 @@
 5. **Correctness**: verify recovered bytes equal original (trimmed to `F`). On mismatch → print diff + non‑zero exit.
 
 **Output**:
-- Console matrix (rows: Encode Source, Decode Source, Encode Repair, Decode Repair; cols: sizes).  
-- Timestamped CSV to `./artifacts/Runner-V1V2-YYYYMMDD-HHmm.csv` with medians and `ns/packet`.
+- Console matrix:
+-       PacketSize: 1280 bytes | SymbolSize: 1254 bytes
+        Runs: 5 | Warmup: 1
 
+        | Phase                  | Version |   64 KB  |  128 KB  |  256 KB  |  512 KB  |  1024 KB  |
+        |------------------------|:-------:|---------:|---------:|---------:|---------:|----------:|
+        | Encode Source (Mbps)   | V1      |  42,198  |  40,052  |  43,527  |  41,742  |   37,823  |
+        | Encode Source (Mbps)   | V2      |  42,198  |  40,052  |  43,527  |  41,742  |   37,823  |
+        |------------------------|:-------:|---------:|---------:|---------:|---------:|----------:|
+        | Decode Source (Mbps)   | V1      |  87,163  |  88,518  |  72,396  |  46,913  |  104,438  |
+        | Decode Source (Mbps)   | V2      |  87,163  |  88,518  |  72,396  |  46,913  |  104,438  |
+        |------------------------|:-------:|---------:|---------:|---------:|---------:|----------:|
+        | Encode Repair (Mbps)   | V1      |  39,679  |  40,670  |  46,920  |  43,786  |   40,214  |
+        | Encode Repair (Mbps)   | V2      |  39,679  |  40,670  |  46,920  |  43,786  |   40,214  |
+        |------------------------|:-------:|---------:|---------:|---------:|---------:|----------:|
+        | Decode Repair (Mbps)   | V1      |   10.78  |   12.62  |    4.58  |    3.08  |     0.51  |
+        | Decode Repair (Mbps)   | V2      |   10.78  |   12.62  |    4.58  |    3.08  |     0.51  |
+        
 **Hygiene**:
 - Pin thread (best‑effort), optional `GC.TryStartNoGCRegion` during timed sections.  
 - Pre‑allocate buffers and reuse; **no allocations** in DUT after `Initialize`.
