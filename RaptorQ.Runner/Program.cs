@@ -157,7 +157,8 @@ internal static class Program
             }
 
             options = new RunnerOptions(mode, packetSize, sizes!, runs, warmup, csvPath, pinThread, disableSimd, gcNoRegion);
-            return true;        }
+            return true;
+        }
 
         private static bool IsHelp(string argument)
         {
