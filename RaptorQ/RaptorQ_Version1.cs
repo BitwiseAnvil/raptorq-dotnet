@@ -854,12 +854,6 @@ public partial class RaptorQ_Version1 : IFountain
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    internal static RaptorQParameterSet CreateParameterSet(int sourceSymbols)
-    {
-        return new RaptorQParameterSet(sourceSymbols);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void ComputeIntermediateSymbols(
         ReadOnlySpan<byte> sourceSymbols,
         int symbolSize,
@@ -1854,120 +1848,6 @@ public partial class RaptorQ_Version1 : IFountain
 
         internal int SourceBlockCount => LargerSourceBlockCount + SmallerSourceBlockCount;
         internal int SubBlockCount => LargerSubBlockCount + SmallerSubBlockCount;
-    }
-
-    internal readonly struct RaptorQParameterSet
-    {
-        internal int K { get; }
-        internal int KPrime { get; }
-        internal int J { get; }
-        internal int S { get; }
-        internal int H { get; }
-        internal int W { get; }
-        internal int L { get; }
-        internal int P { get; }
-        internal int P1 { get; }
-        internal int B { get; }
-        internal int U { get; }
-
-        internal RaptorQParameterSet(int sourceSymbols)
-        {
-            if (sourceSymbols <= 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(sourceSymbols), sourceSymbols, "Source symbol count must be positive.");
-            }
-
-            K = sourceSymbols;
-            KPrime = ResolveExtendedSymbolCount(sourceSymbols);
-
-            if (!Rfc6330Tables.TryGetKPrimeParameters(KPrime, out int tableJ, out int tableS, out int tableH, out int tableW))
-            {
-                throw new InvalidOperationException("Unsupported source symbol count.");
-            }
-
-            J = tableJ;
-            S = tableS;
-            H = tableH;
-            W = tableW;
-
-            L = KPrime + S + H;
-            P = L - W;
-            P1 = NextPrimeGreaterOrEqual(P);
-            B = W - S;
-            U = W - P;
-        }
-
-        internal static int ResolveExtendedSymbolCount(int sourceSymbols)
-        {
-            ReadOnlySpan<int> supported = Rfc6330Tables.SupportedK;
-            int low = 0;
-            int high = supported.Length - 1;
-            int result = -1;
-
-            while (low <= high)
-            {
-                int mid = (low + high) >> 1;
-                int candidate = supported[mid];
-
-                if (candidate >= sourceSymbols && candidate != 0)
-                {
-                    result = candidate;
-                    high = mid - 1;
-                }
-                else
-                {
-                    low = mid + 1;
-                }
-            }
-
-            if (result <= 0)
-            {
-                throw new InvalidOperationException("No supported extended symbol count for the requested source symbol count.");
-            }
-
-            return result;
-        }
-
-        internal static int NextPrimeGreaterOrEqual(int value)
-        {
-            if (value <= 2)
-            {
-                return 2;
-            }
-
-            int candidate = (value % 2 == 0) ? value + 1 : value;
-
-            while (!IsPrime(candidate))
-            {
-                candidate += 2;
-            }
-
-            return candidate;
-        }
-
-        internal static bool IsPrime(int value)
-        {
-            if (value < 2)
-            {
-                return false;
-            }
-
-            if ((value & 1) == 0)
-            {
-                return value == 2;
-            }
-
-            int limit = (int)Math.Sqrt(value);
-            for (int divisor = 3; divisor <= limit; divisor += 2)
-            {
-                if (value % divisor == 0)
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]

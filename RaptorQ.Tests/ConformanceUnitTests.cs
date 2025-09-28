@@ -31,7 +31,7 @@ public sealed class ConformanceUnitTests
     [Fact]
     public void TranslateEncodingSymbolId_FollowsSpecification()
     {
-        var parameters = new RaptorQ_Version1.RaptorQParameterSet(10);
+        var parameters = new RaptorQParameterSet(10);
         int delta = parameters.KPrime - parameters.K;
 
         Assert.Equal(0, RaptorQ_Version1.TranslateEncodingSymbolId(in parameters, 0));
@@ -47,7 +47,7 @@ public sealed class ConformanceUnitTests
     [Fact]
     public void TupleGeneratorCreate_MatchesReference()
     {
-        var parameters = new RaptorQ_Version1.RaptorQParameterSet(10);
+        var parameters = new RaptorQParameterSet(10);
 
         for (uint esi = 0; esi < 16; esi++)
         {
@@ -66,7 +66,7 @@ public sealed class ConformanceUnitTests
     [Fact]
     public void PopulateLdpcRows_MatchesReference()
     {
-        var parameters = new RaptorQ_Version1.RaptorQParameterSet(10);
+        var parameters = new RaptorQParameterSet(10);
         int entries = parameters.L * parameters.L;
 
         var actual = new byte[entries];
@@ -79,7 +79,7 @@ public sealed class ConformanceUnitTests
     [Fact]
     public void PopulateHdpcRows_MatchesReference()
     {
-        var parameters = new RaptorQ_Version1.RaptorQParameterSet(10);
+        var parameters = new RaptorQParameterSet(10);
         int entries = parameters.L * parameters.L;
 
         var actual = new byte[entries];
@@ -92,7 +92,7 @@ public sealed class ConformanceUnitTests
     [Fact]
     public void PopulateHdpcRows_VectorMatchesScalar()
     {
-        var parameters = new RaptorQ_Version1.RaptorQParameterSet(10);
+        var parameters = new RaptorQParameterSet(10);
         int entries = parameters.L * parameters.L;
 
         var scalar = new byte[entries];
@@ -145,7 +145,7 @@ public sealed class ConformanceUnitTests
         return degree;
     }
 
-    private static (int Degree, int A, int B, int ExtendedDegree, int ExtendedA, int ExtendedB) ReferenceTuple(in RaptorQ_Version1.RaptorQParameterSet parameters, uint encodingSymbolId)
+    private static (int Degree, int A, int B, int ExtendedDegree, int ExtendedA, int ExtendedB) ReferenceTuple(in RaptorQParameterSet parameters, uint encodingSymbolId)
     {
         int jValue = parameters.J;
         int aBase = 53591 + (jValue * 997);
@@ -170,7 +170,7 @@ public sealed class ConformanceUnitTests
         return (degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 
-    private static byte[] BuildLdpcReference(RaptorQ_Version1.RaptorQParameterSet parameters)
+    private static byte[] BuildLdpcReference(RaptorQParameterSet parameters)
     {
         int totalSymbols = parameters.L;
         var matrix = new byte[totalSymbols * totalSymbols];
@@ -220,7 +220,7 @@ public sealed class ConformanceUnitTests
         return matrix;
     }
 
-    private static byte[] BuildHdpcReference(RaptorQ_Version1.RaptorQParameterSet parameters)
+    private static byte[] BuildHdpcReference(RaptorQParameterSet parameters)
     {
         int totalSymbols = parameters.L;
         var matrix = new byte[totalSymbols * totalSymbols];
@@ -262,7 +262,7 @@ public sealed class ConformanceUnitTests
         return matrix;
     }
 
-    private static void FillMtColumnReference(in RaptorQ_Version1.RaptorQParameterSet parameters, int columnIndex, byte[] destination)
+    private static void FillMtColumnReference(in RaptorQParameterSet parameters, int columnIndex, byte[] destination)
     {
         Array.Clear(destination);
 

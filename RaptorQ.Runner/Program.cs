@@ -325,13 +325,13 @@ namespace RaptorQ.Runner
             int kSymbols = Math.Max(2, (sourceLength + symbolSize - 1) / symbolSize);
 
             // NEW: compute K′ for this K using the RFC 6330 table; use K′ repairs for repair-only scenarios
-            var psForK = RaptorQ.RaptorQ_Version1.CreateParameterSet(kSymbols);
+            RaptorQParameterSet psForK = new(kSymbols);
             int kPrime = psForK.KPrime;
 
             int repairCount = kPrime;
             int totalIterations = options.Warmup + options.Runs;
 
-            var srcBuffer = new byte[sourceLength];
+            byte[] srcBuffer = new byte[sourceLength];
             FillDeterministic(srcBuffer);
 
             var systematicPackets = new byte[(long)kSymbols * encoderOptions.PacketSize];

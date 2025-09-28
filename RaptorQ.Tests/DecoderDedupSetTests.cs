@@ -31,7 +31,7 @@ public sealed class DecoderDedupSetTests
         {
             int symbolSize = decoderOptions.PacketSize - layout.FixedHeaderBytes;
             int kMax = Math.Max(2, (maxObjectBytes + symbolSize - 1) / symbolSize);
-            var parameters = RaptorQ_Version1.CreateParameterSet(kMax);
+            RaptorQParameterSet parameters = new(kMax);
             int kPrimeMax = parameters.KPrime;
 
             int expectedMinSize = 1;
@@ -76,7 +76,7 @@ public sealed class DecoderDedupSetTests
         {
             int symbolSize = decoderOptions.PacketSize - layout.FixedHeaderBytes;
             int kMax = Math.Max(2, (maxObjectBytes + symbolSize - 1) / symbolSize);
-            var parameters = RaptorQ_Version1.CreateParameterSet(kMax);
+            RaptorQParameterSet parameters = new(kMax);
             int kPrimeMax = parameters.KPrime;
 
             Type decoderType = typeof(RaptorQ_Version1.FountainDecoderV1);
