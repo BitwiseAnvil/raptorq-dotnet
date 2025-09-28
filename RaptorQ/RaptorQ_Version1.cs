@@ -226,11 +226,6 @@ public partial class RaptorQ_Version1 : IFountain
             if (destination.Length != _packetSize) throw new ArgumentOutOfRangeException(nameof(destination), "destination length must equal PacketSize");
             if (_L == 0) throw new InvalidOperationException("BeginObject must be called first.");
 
-            if (_nextEsi >= (uint)_K && _nextEsi < (uint)_KPrime)
-            {
-                _nextEsi = (uint)_KPrime;
-            }
-
             // Build flags
             bool includeOtiThisPacket = _opt.EmitOtiInBand && _opt.HeaderLayout.OtiInlineBytes >= 8 && _sentCount < _opt.OtiRepeatCount;
             var flags = FountainHeaderFlags.None;
@@ -924,8 +919,6 @@ public partial class RaptorQ_Version1 : IFountain
     internal static int TranslateEncodingSymbolId(in RaptorQParameterSet p, int esi)
     {
         if (esi < 0) throw new ArgumentOutOfRangeException(nameof(esi), esi, "ESI must be non-negative.");
-        if (esi >= p.K && esi < p.KPrime)
-            throw new ArgumentOutOfRangeException(nameof(esi), esi, "No ESIs exist in [K, K').");
         return esi < p.K ? esi : esi + (p.KPrime - p.K);
     }
 
@@ -2324,4 +2317,5 @@ public partial class RaptorQ_Version1 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
+
 

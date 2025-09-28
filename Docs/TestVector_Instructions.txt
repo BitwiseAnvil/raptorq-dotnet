@@ -30,7 +30,6 @@ How to use the vectors (per file)
 		If it is hex, parse the hex pairs to bytes, then compare.
 		All listed ESI must match exactly.
 
-
 Notes
 	Match by the integer ESI (ordering in the file is ascending, but matching must be by ESI). 
 	The vectors include both the source‑symbol text slices and the repair symbols for the same block (e.g., 1024 sources followed by 2048 repairs in the 1024/256/2048 set). 
