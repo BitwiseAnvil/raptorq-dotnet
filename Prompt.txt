@@ -31,3 +31,17 @@ Vector512<T> should be preferred. Do not rely on Vector512<T>.IsSupported or Avx
 Use Vector512<T> or if less than 512 bytes remaining use Vector256<T> or if less than 256 bytes remaining use Vector128<T> or if less than 64 bytes remaining use Vector64<T> and finish of the fail with 32bit, 16bit, 8bit native types.
 
 Only respond with download links.
+
+
+----------------------------------------
+
+Please read and understand my documents: "AGENTS.md", "IMPLEMENTATION_PLAN.md", "IMPLEMENTATION_CHECKLIST.md", "README.md" and "Rfc6330 with errata 5548.txt" and "Docs/TestVector_Instructions.txt"
+
+They are intended to bring this implementation into full compliance (100%) with "RFC6330 with errata 5548.txt".
+Do not make changes to the plan.  Always choose work from the plan and implement the plan to improve the code in RaptorQ, RaptorQ.Runner, RaptorQ.Tests, and RaptorQ.TestVectorVerifier.
+
+Please make improvements as needed, keep a log of any changes you make at the bottom of the IMPLEMENTATION_CHECKLIST.md, and check them off the checklist.
+
+
+Please continue iterating until you are able to mark something as complete on the checklist or until all items are checked.
+If everyhing is checked stop and say that we are complete and nothing else if left to do.
