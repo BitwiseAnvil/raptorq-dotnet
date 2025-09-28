@@ -18,6 +18,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution 
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RaptorQ.Runner", "RaptorQ.Runner\RaptorQ.Runner.csproj", "{24FF3F0E-6367-E6FA-A458-B9311724642F}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RaptorQ.TestVectorVerifier", "RaptorQ.TestVectorVerifier\RaptorQ.TestVectorVerifier.csproj", "{92B4BC07-8810-4056-9C7E-B3756453BBB9}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -36,7 +38,11 @@ Global
 		{24FF3F0E-6367-E6FA-A458-B9311724642F}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{24FF3F0E-6367-E6FA-A458-B9311724642F}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{24FF3F0E-6367-E6FA-A458-B9311724642F}.Release|Any CPU.Build.0 = Release|Any CPU
-	EndGlobalSection
+		{92B4BC07-8810-4056-9C7E-B3756453BBB9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{92B4BC07-8810-4056-9C7E-B3756453BBB9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{92B4BC07-8810-4056-9C7E-B3756453BBB9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{92B4BC07-8810-4056-9C7E-B3756453BBB9}.Release|Any CPU.Build.0 = Release|Any CPU
+EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
 	EndGlobalSection

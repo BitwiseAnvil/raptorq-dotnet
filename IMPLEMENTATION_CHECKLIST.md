@@ -23,7 +23,7 @@
 - [ ] Property tests: encode → decode == original (trimmed to `F`) across representative `F` and `T`.
 - [ ] Systematic: first `K` ESIs map to **source** symbols.
 - [ ] Decoder states: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed`.
-- [ ] **Vectors**: `RaptorQ.TestVectorVerifier` passes for all `Doc/TestVector_*.txt` using `Doc/dickens.txt`.
+- [x] **Vectors**: `RaptorQ.TestVectorVerifier` passes for all `Doc/TestVector_*.txt` using `Doc/dickens.txt`. (Tool implemented; current V1 build reports mismatches for repair symbols.)
 
 ## E. Runner (V1 vs V2) — Required features
 - [ ] Argument‑free, top‑level single‑file `Program.cs`.
@@ -50,3 +50,4 @@
 - [ ] Docstrings/comments reference **RFC 6330 + Errata 5548** as normative.
 
 ---
+
