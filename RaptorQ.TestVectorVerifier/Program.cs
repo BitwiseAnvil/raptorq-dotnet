@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using RaptorQ;
 
@@ -262,11 +264,12 @@ internal sealed class TestVectorVerifierApp
                         int mismatchOffset = FindMismatch(expectedPayload, actualPayload);
                         byte expectedByte = mismatchOffset < expectedPayload.Length ? expectedPayload[mismatchOffset] : (byte)0;
                         byte actualByte = mismatchOffset < actualPayload.Length ? actualPayload[mismatchOffset] : (byte)0;
-                        Console.Error.WriteLine(FormattableString.Invariant($"    Expected payload: {ToHexString(expectedPayload)}"));
-                        Console.Error.WriteLine(FormattableString.Invariant($"    Actual payload  : {ToHexString(actualPayload)}"));
-                        Fail(FormattableString.Invariant($"Payload mismatch at ESI {entry.Esi}, byte {mismatchOffset}: expected 0x{expectedByte:X2}, actual 0x{actualByte:X2} (file {path})."));
-                        break;
-                    }
+                    Console.Error.WriteLine(FormattableString.Invariant($"    Expected payload: {ToHexString(expectedPayload)}"));
+                    Console.Error.WriteLine(FormattableString.Invariant($"    Actual payload  : {ToHexString(actualPayload)}"));
+                    DumpMismatchDebug(encoder, descriptor, entry.Esi, header.SymbolSize, expectedPayload, actualPayload);
+                    Fail(FormattableString.Invariant($"Payload mismatch at ESI {entry.Esi}, byte {mismatchOffset}: expected 0x{expectedByte:X2}, actual 0x{actualByte:X2} (file {path})."));
+                    break;
+                }
 
                     expectedSequence++;
                     expectedEsi++;
@@ -694,6 +697,168 @@ internal sealed class TestVectorVerifierApp
         }
 
         return new string(buffer);
+    }
+
+    private static void DumpMismatchDebug(
+        IFountainEncoder encoder,
+        in FountainDescriptor descriptor,
+        int encodingSymbolId,
+        int symbolSize,
+        ReadOnlySpan<byte> expected,
+        ReadOnlySpan<byte> actual)
+    {
+        try
+        {
+            Type encoderType = encoder.GetType();
+            BindingFlags instanceFlags = BindingFlags.Instance | BindingFlags.NonPublic;
+            BindingFlags staticFlags = BindingFlags.Static | BindingFlags.NonPublic;
+
+            object? parameterSet = encoderType.GetField("_ps", instanceFlags)?.GetValue(encoder);
+            byte[]? intermediate = encoderType.GetField("_intermediate", instanceFlags)?.GetValue(encoder) as byte[];
+
+            if (parameterSet is null || intermediate is null)
+            {
+                Console.Error.WriteLine("    [debug] Unable to read encoder internals (parameter set or intermediate symbols null).");
+                return;
+            }
+
+            Type v1Type = typeof(RaptorQ.RaptorQ_Version1);
+            MethodInfo? translateMethod = v1Type.GetMethod("TranslateEncodingSymbolId", staticFlags);
+            MethodInfo? tupleMethod = v1Type.GetMethod("TupleGeneratorCreate", staticFlags);
+
+            if (translateMethod is null || tupleMethod is null)
+            {
+                Console.Error.WriteLine("    [debug] Unable to locate translation/tuple helpers via reflection.");
+                return;
+            }
+
+            object[] translateArgs = new object[] { parameterSet, encodingSymbolId };
+            int internalId = (int)translateMethod.Invoke(null, translateArgs)!;
+
+            object[] tupleArgs = new object[] { parameterSet, (uint)internalId };
+            object tuple = tupleMethod.Invoke(null, tupleArgs)!;
+            Type tupleType = tuple.GetType();
+
+            int degree = (int)tupleType.GetProperty("Degree", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
+            int a = (int)tupleType.GetProperty("A", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
+            int b = (int)tupleType.GetProperty("B", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
+            int extendedDegree = (int)tupleType.GetProperty("ExtendedDegree", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
+            int extendedA = (int)tupleType.GetProperty("ExtendedA", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
+            int extendedB = (int)tupleType.GetProperty("ExtendedB", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
+
+            Type parameterType = parameterSet.GetType();
+            int w = (int)parameterType.GetProperty("W", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
+            int p = (int)parameterType.GetProperty("P", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
+            int p1 = (int)parameterType.GetProperty("P1", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
+            int k = (int)parameterType.GetProperty("K", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
+            int kPrime = (int)parameterType.GetProperty("KPrime", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
+
+            var ltIndices = new List<int>();
+            if (degree > 0)
+            {
+                int current = b;
+                ltIndices.Add(current);
+                for (int j = 1; j < degree; j++)
+                {
+                    current += a;
+                    if (current >= w)
+                    {
+                        current -= w;
+                    }
+                    ltIndices.Add(current);
+                }
+            }
+
+            var piIndices = new List<int>();
+            if (extendedDegree > 0 && p > 0)
+            {
+                int current = extendedB;
+                while (current >= p)
+                {
+                    current = (current + extendedA) % p1;
+                }
+                piIndices.Add(current);
+
+                for (int j = 1; j < extendedDegree; j++)
+                {
+                    current = (current + extendedA) % p1;
+                    while (current >= p)
+                    {
+                        current = (current + extendedA) % p1;
+                    }
+                    piIndices.Add(current);
+                }
+            }
+
+            Span<byte> recomputed = symbolSize <= 512 ? stackalloc byte[symbolSize] : new byte[symbolSize];
+            recomputed.Clear();
+
+            if (ltIndices.Count > 0)
+            {
+                ReadOnlySpan<byte> first = new ReadOnlySpan<byte>(intermediate, ltIndices[0] * symbolSize, symbolSize);
+                first.CopyTo(recomputed);
+                for (int i = 1; i < ltIndices.Count; i++)
+                {
+                    var span = new ReadOnlySpan<byte>(intermediate, ltIndices[i] * symbolSize, symbolSize);
+                    for (int j = 0; j < symbolSize; j++)
+                    {
+                        recomputed[j] ^= span[j];
+                    }
+                }
+            }
+
+            foreach (int idx in piIndices)
+            {
+                var span = new ReadOnlySpan<byte>(intermediate, (w + idx) * symbolSize, symbolSize);
+                for (int j = 0; j < symbolSize; j++)
+                {
+                    recomputed[j] ^= span[j];
+                }
+            }
+
+            var delta = new byte[symbolSize];
+            for (int i = 0; i < symbolSize; i++)
+            {
+                byte expectedByte = i < expected.Length ? expected[i] : (byte)0;
+                byte actualByte = i < actual.Length ? actual[i] : (byte)0;
+                delta[i] = (byte)(expectedByte ^ actualByte);
+            }
+
+            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] K={k} K'={kPrime} W={w} P={p} P1={p1} internalId={internalId}"));
+            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] tuple: d={degree}, a={a}, b={b}, d1={extendedDegree}, a1={extendedA}, b1={extendedB}"));
+            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] LT indices : {string.Join(", ", ltIndices)}"));
+            foreach (int idx in ltIndices)
+            {
+                var span = new ReadOnlySpan<byte>(intermediate, idx * symbolSize, symbolSize);
+                Console.Error.WriteLine(FormattableString.Invariant($"      [debug] LT[{idx}] = {ToHexString(span)}"));
+            }
+            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] PI indices : {string.Join(", ", piIndices)}"));
+            foreach (int idx in piIndices)
+            {
+                var span = new ReadOnlySpan<byte>(intermediate, (w + idx) * symbolSize, symbolSize);
+                Console.Error.WriteLine(FormattableString.Invariant($"      [debug] PI[{idx}] = {ToHexString(span)}"));
+            }
+            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] recomposed : {ToHexString(recomputed)}"));
+            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] delta      : {ToHexString(delta)}"));
+            foreach (int idx in piIndices)
+            {
+                var span = new ReadOnlySpan<byte>(intermediate, (w + idx) * symbolSize, symbolSize);
+                bool cancels = true;
+                for (int i = 0; i < symbolSize; i++)
+                {
+                    if ((span[i] ^ delta[i]) != 0)
+                    {
+                        cancels = false;
+                        break;
+                    }
+                }
+                Console.Error.WriteLine(FormattableString.Invariant($"      [debug] delta ⊕ PI[{idx}] == 0 ? {cancels}"));
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] Reflection debug failed: {ex.Message}"));
+        }
     }
 
     private static char GetHexNibble(int value)
