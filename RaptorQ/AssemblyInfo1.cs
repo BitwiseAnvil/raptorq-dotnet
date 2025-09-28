@@ -17,3 +17,4 @@ using System.Runtime.InteropServices;
 
 [assembly: Guid("6d204bb1-c1c9-40eb-8163-94da797950a6")]
 [assembly: InternalsVisibleTo("RaptorQ.Tests")]
+[assembly: InternalsVisibleTo("RaptorQ.Runner")]
