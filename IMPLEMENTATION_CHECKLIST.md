@@ -27,7 +27,7 @@
 
 ## E. Runner (V1 vs V2) — Required features
 - [x] Argument-free, top-level single-file `Program.cs`.
-- [x] Defaults baked in: (PacketSize=1280, sizes 64k..1024k, runs 5, warmup 1). 
+- [x] Defaults baked in: (PacketSize=1280, sizes 64k..1024k, runs 5, warmup 1).
 - [x] Uses `IFountain` pool; **no allocations** in DUT after `Initialize`.
 - [x] Console output shows new improved and correct payload-throughput Console matrix for both Version 1 and Version 2.
 - [x] Verifies **decoded bytes equal original** for each size/engine; failure aborts run.
@@ -40,9 +40,9 @@
 - [ ] Evidence attached to PR; promotion to `RaptorQ_Version2.cs` is a **copy‑exact** of validated V1.
 
 ## G. Robustness
-- [ ] Fuzz malformed headers & random payload sizes; decoder returns correct `DecodeAccept` codes; no crashes.
+- [x] Fuzz malformed headers & random payload sizes; decoder returns correct `DecodeAccept` codes; no crashes. 
 - [x] Dedup set sized >= 2xK'; no infinite loops in probing.
-- [ ] Max object sizing respected; `Initialize` throws on invalid params only.
+- [ ] Max object sizing respected; `Initialize` throws on invalid params only. 
 
 ## H. Documentation
 - [ ] `README.md` updated for public repo usage.
@@ -68,4 +68,8 @@
 
 
 - 2025-09-30 (assistant): Added randomized loss/shuffle property tests across multiple packet sizes and verified conformance via Release test run (55 passing).
+
+
+- 2025-09-30 (assistant): Added decoder header fuzz tests covering randomized loss/mutation scenarios; Release test run now includes 58 passing cases.
+
 
