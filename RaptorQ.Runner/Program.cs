@@ -84,13 +84,18 @@ namespace RaptorQ.Runner
 
     internal static class PerfHarness
     {
+        // NEW: include aggregate decode phases that match the requested semantics.
         private static readonly string[] PhaseOrder =
         {
             "Encode.Systematic",
             "Encode.Repair",
+            "Decode.SourceOnlyTotal", // ingest K source + reconstruct (no solver)
+            "Decode.RepairOnly",      // ingest repairs only (typically K′), includes solve inside Ingest
+
+            // keep micro-phases for CSV/diagnostics (not used for the final matrix)
             "Decode.SystematicIngest",
             "Decode.RepairIngest",
-            "Decode.Solve"
+            "Decode.Solve",
         };
 
         public static bool Execute(in RunnerOptions options, IReadOnlyList<RunnerEngine> engines)
@@ -318,7 +323,12 @@ namespace RaptorQ.Runner
             int sizeKiB = objectBytes / 1024;
             int sourceLength = objectBytes;
             int kSymbols = Math.Max(2, (sourceLength + symbolSize - 1) / symbolSize);
-            int repairCount = kSymbols;
+
+            // NEW: compute K′ for this K using the RFC 6330 table; use K′ repairs for repair-only scenarios
+            var psForK = RaptorQ.RaptorQ_Version1.CreateParameterSet(kSymbols);
+            int kPrime = psForK.KPrime;
+
+            int repairCount = kPrime;
             int totalIterations = options.Warmup + options.Runs;
 
             var srcBuffer = new byte[sourceLength];
@@ -331,11 +341,13 @@ namespace RaptorQ.Runner
 
             var phaseMap = new Dictionary<string, PhaseAccumulator>(PhaseOrder.Length, StringComparer.Ordinal)
             {
-                ["Encode.Systematic"] = new PhaseAccumulator("Encode.Systematic"),
-                ["Encode.Repair"] = new PhaseAccumulator("Encode.Repair"),
-                ["Decode.SystematicIngest"] = new PhaseAccumulator("Decode.SystematicIngest"),
-                ["Decode.RepairIngest"] = new PhaseAccumulator("Decode.RepairIngest"),
-                ["Decode.Solve"] = new PhaseAccumulator("Decode.Solve"),
+                ["Encode.Systematic"]        = new PhaseAccumulator("Encode.Systematic"),
+                ["Encode.Repair"]            = new PhaseAccumulator("Encode.Repair"),
+                ["Decode.SourceOnlyTotal"]   = new PhaseAccumulator("Decode.SourceOnlyTotal"),
+                ["Decode.RepairOnly"]        = new PhaseAccumulator("Decode.RepairOnly"),
+                ["Decode.SystematicIngest"]  = new PhaseAccumulator("Decode.SystematicIngest"),
+                ["Decode.RepairIngest"]      = new PhaseAccumulator("Decode.RepairIngest"),
+                ["Decode.Solve"]             = new PhaseAccumulator("Decode.Solve"),
             };
 
             Span<byte> systematicSpan = systematicPackets;
@@ -363,6 +375,7 @@ namespace RaptorQ.Runner
                         }
                     }
 
+                    // --------- ENCODE ---------
                     IFountainEncoder encoder = fountain.RentEncoder(objectBytes, encoderOptions);
                     FountainDescriptor descriptor;
                     try
@@ -370,12 +383,21 @@ namespace RaptorQ.Runner
                         descriptor = encoder.BeginObject(objectId, srcBuffer);
 
                         long encodeSysTicks = MeasureEncodePhase(encoder, systematicSpan, encoderOptions.PacketSize, kSymbols);
-                        long encodeRepTicks = MeasureEncodePhase(encoder, repairSpan, encoderOptions.PacketSize, repairCount);
+                        long encodeRepTicks = MeasureEncodePhase(encoder, repairSpan,     encoderOptions.PacketSize, repairCount);
 
                         if (!isWarmup)
                         {
-                            phaseMap["Encode.Systematic"].AddSample(kSymbols, (long)kSymbols * symbolSize, (long)kSymbols * encoderOptions.PacketSize, encodeSysTicks);
-                            phaseMap["Encode.Repair"].AddSample(repairCount, (long)repairCount * symbolSize, (long)repairCount * encoderOptions.PacketSize, encodeRepTicks);
+                            phaseMap["Encode.Systematic"].AddSample(
+                                kSymbols,
+                                (long)kSymbols * symbolSize,
+                                (long)kSymbols * encoderOptions.PacketSize,
+                                encodeSysTicks);
+
+                            phaseMap["Encode.Repair"].AddSample(
+                                repairCount,
+                                (long)repairCount * symbolSize,
+                                (long)repairCount * encoderOptions.PacketSize,
+                                encodeRepTicks);
                         }
                     }
                     finally
@@ -383,36 +405,77 @@ namespace RaptorQ.Runner
                         fountain.ReturnEncoder(encoder);
                     }
 
-                    IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
-                    try
+                    // --------- DECODE (Source-only): ingest K sources, then reconstruct directly ---------
                     {
-                        decoder.BeginObject(objectId, descriptor);
-                        int packetSize = encoderOptions.PacketSize;
-                        Span<byte> sysPacketsSpan = systematicSpan[..(kSymbols * packetSize)];
-                        Span<byte> repPacketsSpan = repairSpan[..(repairCount * packetSize)];
-
-                        long decodeSysTicks = MeasureDecodeIngest(decoder, sysPacketsSpan, packetSize, kSymbols, out _);
-
-                        int repairPacketsUsed = 0;
-                        long decodeRepairTicks = 0;
-                        bool completed = decoder.IsComplete;
-                        long solveTicks = 0;
-                        if (completed)
+                        IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+                        try
                         {
-                            long solveStart = Stopwatch.GetTimestamp();
-                            ReadOnlySpan<byte> recovered = decoder.GetObjectSpan();
-                            long solveEnd = Stopwatch.GetTimestamp();
-                            solveTicks = solveEnd - solveStart;
+                            decoder.BeginObject(objectId, descriptor);
 
-                            if (!recovered.Slice(0, checked((int)descriptor.ObjectLength)).SequenceEqual(srcBuffer.AsSpan(0, checked((int)descriptor.ObjectLength))))
+                            int packetSize = encoderOptions.PacketSize;
+                            int headerBytes = encoderOptions.HeaderLayout.FixedHeaderBytes;
+                            Span<byte> sysPacketsSpan = systematicSpan[..(kSymbols * packetSize)];
+
+                            // Ingest K source packets (no completion expected here)
+                            long decodeSysTicks = MeasureDecodeIngest(decoder, sysPacketsSpan, packetSize, kSymbols, out _);
+
+                            // Reconstruct object from source payloads only (no solver)
+                            var reconstructed = new byte[objectBytes];
+                            long reconStart = Stopwatch.GetTimestamp();
+                            for (int i = 0; i < kSymbols; i++)
                             {
-                                Console.Error.WriteLine(FormattableString.Invariant($"[{version}] Decoded bytes mismatch (size {sizeKiB} KiB)."));
+                                ReadOnlySpan<byte> payload = sysPacketsSpan.Slice(i * packetSize + headerBytes, symbolSize);
+                                int dstOffset = i * symbolSize;
+                                int copy = Math.Min(symbolSize, objectBytes - dstOffset);
+                                if (copy <= 0) break;
+                                payload[..copy].CopyTo(reconstructed.AsSpan(dstOffset, copy));
+                            }
+                            long reconEnd = Stopwatch.GetTimestamp();
+
+                            if (!reconstructed.AsSpan().SequenceEqual(srcBuffer))
+                            {
+                                Console.Error.WriteLine(FormattableString.Invariant($"[{version}] Source-only reconstruction mismatch (size {sizeKiB} KiB)."));
                                 return false;
                             }
+
+                            if (!isWarmup)
+                            {
+                                // keep micro metric for ingest only
+                                phaseMap["Decode.SystematicIngest"].AddSample(
+                                    kSymbols,
+                                    (long)kSymbols * symbolSize,
+                                    (long)kSymbols * encoderOptions.PacketSize,
+                                    decodeSysTicks);
+
+                                // aggregate metric = ingest + reconstruction
+                                long totalTicks = decodeSysTicks + (reconEnd - reconStart);
+                                phaseMap["Decode.SourceOnlyTotal"].AddSample(
+                                    kSymbols,
+                                    (long)kSymbols * symbolSize,
+                                    (long)kSymbols * encoderOptions.PacketSize,
+                                    totalTicks);
+                            }
                         }
-                        else if (repairCount > 0)
+                        finally
                         {
-                            long startTicks = Stopwatch.GetTimestamp();
+                            fountain.ReturnDecoder(decoder);
+                        }
+                    }
+
+                    // --------- DECODE (Repair-only): ingest only repairs (typically K′), solve inside Ingest ---------
+                    {
+                        IFountainDecoder decoder = fountain.RentDecoder(objectBytes, decoderOptions);
+                        try
+                        {
+                            decoder.BeginObject(objectId, descriptor);
+
+                            int packetSize = encoderOptions.PacketSize;
+                            Span<byte> repPacketsSpan = repairSpan[..(repairCount * packetSize)];
+
+                            int packetsUsed = 0;
+                            long totalTicks = 0;
+                            long startTicks = 0;
+
                             for (int i = 0; i < repairCount; i++)
                             {
                                 ReadOnlySpan<byte> packet = repPacketsSpan.Slice(i * packetSize, packetSize);
@@ -427,41 +490,58 @@ namespace RaptorQ.Runner
 
                                 if (accept == DecodeAccept.Completed)
                                 {
-                                    repairPacketsUsed = i + 1;
-                                    decodeRepairTicks = after - startTicks;
-                                    completed = true;
-                                    long solveStart = Stopwatch.GetTimestamp();
-                                    ReadOnlySpan<byte> recovered = decoder.GetObjectSpan();
-                                    long solveEnd = Stopwatch.GetTimestamp();
-                                    solveTicks = solveEnd - solveStart;
+                                    packetsUsed = i + 1;
+                                    totalTicks = after - startTicks;
 
-                                    if (!recovered.Slice(0, checked((int)descriptor.ObjectLength)).SequenceEqual(srcBuffer.AsSpan(0, checked((int)descriptor.ObjectLength))))
+                                    // Validate bytes
+                                    ReadOnlySpan<byte> recovered = decoder.GetObjectSpan();
+                                    if (!recovered.Slice(0, checked((int)descriptor.ObjectLength))
+                                                 .SequenceEqual(srcBuffer.AsSpan(0, checked((int)descriptor.ObjectLength))))
                                     {
-                                        Console.Error.WriteLine(FormattableString.Invariant($"[{version}] Decoded bytes mismatch (size {sizeKiB} KiB)."));
+                                        Console.Error.WriteLine(FormattableString.Invariant($"[{version}] Repair-only decode bytes mismatch (size {sizeKiB} KiB)."));
                                         return false;
                                     }
-
                                     break;
                                 }
                             }
-                        }
 
-                        if (!completed)
-                        {
-                            Console.Error.WriteLine(FormattableString.Invariant($"[{version}] Decoder did not complete for size {sizeKiB} KiB."));
-                            return false;
-                        }
+                            if (packetsUsed == 0)
+                            {
+                                Console.Error.WriteLine(FormattableString.Invariant($"[{version}] Decoder did not complete (repairs only) for size {sizeKiB} KiB."));
+                                return false;
+                            }
 
-                        if (!isWarmup)
-                        {
-                            phaseMap["Decode.SystematicIngest"].AddSample(kSymbols, (long)kSymbols * symbolSize, (long)kSymbols * encoderOptions.PacketSize, decodeSysTicks);
-                            phaseMap["Decode.RepairIngest"].AddSample(repairPacketsUsed, (long)repairPacketsUsed * symbolSize, (long)repairPacketsUsed * encoderOptions.PacketSize, decodeRepairTicks);
-                            phaseMap["Decode.Solve"].AddSample(1, descriptor.ObjectLength, descriptor.ObjectLength, solveTicks);
+                            if (!isWarmup)
+                            {
+                                // keep micro metric (note: includes the solve that occurs inside the final Ingest)
+                                phaseMap["Decode.RepairIngest"].AddSample(
+                                    packetsUsed,
+                                    (long)packetsUsed * symbolSize,
+                                    (long)packetsUsed * packetSize,
+                                    totalTicks);
+
+                                // aggregate metric for the table
+                                phaseMap["Decode.RepairOnly"].AddSample(
+                                    packetsUsed,
+                                    (long)packetsUsed * symbolSize,
+                                    (long)packetsUsed * packetSize,
+                                    totalTicks);
+
+                                // keep "Solve" micro phase for CSV parity (GetObjectSpan itself is trivial)
+                                long solveStart = Stopwatch.GetTimestamp();
+                                _ = decoder.GetObjectSpan();
+                                long solveEnd = Stopwatch.GetTimestamp();
+                                phaseMap["Decode.Solve"].AddSample(
+                                    1,
+                                    descriptor.ObjectLength,
+                                    descriptor.ObjectLength,
+                                    solveEnd - solveStart);
+                            }
                         }
-                    }
-                    finally
-                    {
-                        fountain.ReturnDecoder(decoder);
+                        finally
+                        {
+                            fountain.ReturnDecoder(decoder);
+                        }
                     }
                 }
                 finally
@@ -492,17 +572,12 @@ namespace RaptorQ.Runner
             double encodeSourceMbps = phaseResults["Encode.Systematic"].PayloadMbps;
             double encodeRepairMbps = phaseResults["Encode.Repair"].PayloadMbps;
 
-            double decodeSourceBytes = phaseResults["Decode.SystematicIngest"].Bytes;
-            double decodeSourceSeconds = phaseMap["Decode.SystematicIngest"].MedianElapsedSeconds;
-            double decodeSourceMbps = decodeSourceBytes <= 0 || decodeSourceSeconds <= 0
-                ? 0
-                : (decodeSourceBytes * 8.0) / (decodeSourceSeconds * 1_000_000.0);
+            // NEW: decode summary metrics use the aggregate phases that match your definitions
+            double decodeSourceMbps = phaseResults.TryGetValue("Decode.SourceOnlyTotal", out var srcTotal)
+                ? srcTotal.PayloadMbps : 0;
 
-            double decodeRepairBytes = phaseResults["Decode.RepairIngest"].Bytes;
-            double decodeRepairSeconds = phaseMap["Decode.RepairIngest"].MedianElapsedSeconds + phaseMap["Decode.Solve"].MedianElapsedSeconds;
-            double decodeRepairMbps = decodeRepairBytes <= 0 || decodeRepairSeconds <= 0
-                ? 0
-                : (decodeRepairBytes * 8.0) / (decodeRepairSeconds * 1_000_000.0);
+            double decodeRepairMbps = phaseResults.TryGetValue("Decode.RepairOnly", out var repOnly)
+                ? repOnly.PayloadMbps : 0;
 
             summaries.Add(new ScenarioSummary(version, sizeKiB, symbolSize, encodeSourceMbps, decodeSourceMbps, encodeRepairMbps, decodeRepairMbps));
 
@@ -752,8 +827,3 @@ namespace RaptorQ.Runner
         }
     }
 }
-
-
-
-
-
