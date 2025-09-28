@@ -226,6 +226,11 @@ public partial class RaptorQ_Version1 : IFountain
             if (destination.Length != _packetSize) throw new ArgumentOutOfRangeException(nameof(destination), "destination length must equal PacketSize");
             if (_L == 0) throw new InvalidOperationException("BeginObject must be called first.");
 
+            if (_nextEsi >= (uint)_K && _nextEsi < (uint)_KPrime)
+            {
+                _nextEsi = (uint)_KPrime;
+            }
+
             // Build flags
             bool includeOtiThisPacket = _opt.EmitOtiInBand && _opt.HeaderLayout.OtiInlineBytes >= 8 && _sentCount < _opt.OtiRepeatCount;
             var flags = FountainHeaderFlags.None;
@@ -916,19 +921,12 @@ public partial class RaptorQ_Version1 : IFountain
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    internal static int TranslateEncodingSymbolId(in RaptorQParameterSet parameters, int encodingSymbolId)
+    internal static int TranslateEncodingSymbolId(in RaptorQParameterSet p, int esi)
     {
-        if (encodingSymbolId < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(encodingSymbolId), encodingSymbolId, "Encoding Symbol ID must be non-negative.");
-        }
-
-        if (encodingSymbolId < parameters.K)
-        {
-            return encodingSymbolId;
-        }
-
-        return encodingSymbolId + (parameters.KPrime - parameters.K);
+        if (esi < 0) throw new ArgumentOutOfRangeException(nameof(esi), esi, "ESI must be non-negative.");
+        if (esi >= p.K && esi < p.KPrime)
+            throw new ArgumentOutOfRangeException(nameof(esi), esi, "No ESIs exist in [K, K').");
+        return esi < p.K ? esi : esi + (p.KPrime - p.K);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -2255,6 +2253,18 @@ public partial class RaptorQ_Version1 : IFountain
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void SimdCopy(Span<byte> destination, ReadOnlySpan<byte> source)
+    {
+        Simd.Copy(destination, source);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void SimdClear(Span<byte> destination)
+    {
+        Simd.Clear(destination);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void SymbolMultiply(Span<byte> destination, byte factor)
     {
         Simd.MulInPlace(destination, factor);
@@ -2314,3 +2324,4 @@ public partial class RaptorQ_Version1 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
+
