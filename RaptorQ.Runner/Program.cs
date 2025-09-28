@@ -27,7 +27,7 @@ internal static class Program
         return PerfHarness.Execute(options) ? 0 : 1;
     }
 
-    private readonly record struct RunnerOptions(
+    internal readonly record struct RunnerOptions(
         RaptorQ_Version1.PerfMode Mode,
         int PacketSize,
         int[] Sizes,
@@ -794,3 +794,4 @@ internal static class CpuAffinityHelper
         High = 0x00000080
     }
 }
+

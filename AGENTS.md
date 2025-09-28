@@ -152,3 +152,23 @@
 5. Runner prints required **A/B** throughput breakdowns; decode==encode source (RTA).  
 6. B ≥ A on median for at least one hot path without regressions elsewhere (ABA).  
 7. Full test suite passes.
+---
+
+## PowerShell Build & Run
+
+- Open Windows PowerShell (`pwsh.exe`), then run `Set-Location C:\Development\RaptorQ-CSharp`.
+- Build the core library: `dotnet build RaptorQ\RaptorQ.csproj -c Release`.
+- Execute the unit tests: `dotnet test RaptorQ.Tests\RaptorQ.Tests.csproj -c Release`.
+- Launch the telemetry runner (baseline): `dotnet run --project RaptorQ.Runner\RaptorQ.Runner.csproj -c Release -- --mode A --sizes 64k,128k,256k,512k,1024k --packet-size 1280 --runs 5 --warmup 1`.
+- Launch the telemetry runner (optimized path): `dotnet run --project RaptorQ.Runner\RaptorQ.Runner.csproj -c Release -- --mode B --sizes 64k,128k,256k,512k,1024k --packet-size 1280 --runs 5 --warmup 1`.
+- Capture CSV output (PowerShell example): `dotnet run --project RaptorQ.Runner\RaptorQ.Runner.csproj -c Release -- --mode A --csv out.csv`.
+
+## Current Findings
+
+- Runner build required exposing `Program.RunnerOptions` beyond private scope; updated to `internal` to unblock RTA harness.
+- Encoder staging now copies only object-length bytes into the preallocated buffer before zero-fill to satisfy SIMD length checks.
+- Extended source construction slices destination spans before SIMD copy; avoids runtime `ArgumentException`.
+- Runner currently exits with "Decoder did not complete" for 64 KiB baseline despite full systematic+repair ingest; DRA & RTA to investigate solver completion trigger.
+
+
+

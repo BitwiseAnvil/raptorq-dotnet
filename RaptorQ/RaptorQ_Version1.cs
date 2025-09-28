@@ -209,7 +209,10 @@ public partial class RaptorQ_Version1 : IFountain
             // Stage source symbols K*T (zero-padded tail)
             var src = new Span<byte>(_sourceStaging, 0, _K * _T);
             Simd.Clear(src);
-            Simd.Copy(src, objectBytes);
+            if (!objectBytes.IsEmpty)
+            {
+                Simd.Copy(src[..objectBytes.Length], objectBytes);
+            }
 
             // Compute intermediate symbols once
             var matrix = new Span<byte>(_matrix, 0, _L * _L);
@@ -982,7 +985,7 @@ public partial class RaptorQ_Version1 : IFountain
             throw new ArgumentOutOfRangeException(nameof(destination), destination.Length, "Destination span length must equal K\' * T.");
         }
 
-        Simd.Copy(destination, sourceSymbols);
+        Simd.Copy(destination[..sourceSymbols.Length], sourceSymbols);
         Simd.Clear(destination.Slice(sourceSymbols.Length));
     }
 
@@ -2291,3 +2294,4 @@ public partial class RaptorQ_Version1 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
+
