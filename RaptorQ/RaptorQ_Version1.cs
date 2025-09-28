@@ -8,18 +8,20 @@ namespace RaptorQ;
 
 public partial class RaptorQ_Version1 : IFountain
 {
-    private readonly ConcurrentQueue<IFountainEncoder> _encoderPool = new();
-    private readonly ConcurrentQueue<IFountainDecoder> _decoderPool = new();
+    private readonly ConcurrentDictionary<int, ConcurrentQueue<IFountainEncoder>> _encoderPool = new();
+    private readonly ConcurrentDictionary<int, ConcurrentQueue<IFountainDecoder>> _decoderPool = new();
     private static byte[]? s_galoisMultiplyTable;
 
     public IFountainEncoder RentEncoder(int maxObjectBytes, in FountainEncoderOptions options)
     {
-        if (!_encoderPool.TryDequeue(out var encoder))
+        ConcurrentQueue<IFountainEncoder> queue = _encoderPool.GetOrAdd(maxObjectBytes, key => new ConcurrentQueue<IFountainEncoder>());
+
+        if (!queue.TryDequeue(out var encoder))
         {
             encoder = new FountainEncoderV1();
+            encoder.Initialize(maxObjectBytes, in options);
         }
 
-        encoder.Initialize(maxObjectBytes, in options);
         return encoder;
     }
 
@@ -35,17 +37,24 @@ public partial class RaptorQ_Version1 : IFountain
             throw new ArgumentException("Encoder instance was not created by this implementation.", nameof(encoder));
         }
 
-        _encoderPool.Enqueue(encoder);
+        if (!_encoderPool.TryGetValue(encoder.MaxObjectBytes, out var queue))
+        {
+            throw new InvalidOperationException("Encoder instance does not match any known pool.");
+        }
+
+        queue.Enqueue(encoder);
     }
 
     public IFountainDecoder RentDecoder(int maxObjectBytes, in FountainDecoderOptions options)
     {
-        if (!_decoderPool.TryDequeue(out var decoder))
+        ConcurrentQueue<IFountainDecoder> queue = _decoderPool.GetOrAdd(maxObjectBytes, key => new ConcurrentQueue<IFountainDecoder>());
+
+        if (!queue.TryDequeue(out var decoder))
         {
             decoder = new FountainDecoderV1();
+            decoder.Initialize(maxObjectBytes, in options);
         }
 
-        decoder.Initialize(maxObjectBytes, in options);
         return decoder;
     }
 
@@ -61,8 +70,12 @@ public partial class RaptorQ_Version1 : IFountain
             throw new ArgumentException("Decoder instance was not created by this implementation.", nameof(decoder));
         }
 
-        decoder.Reset();
-        _decoderPool.Enqueue(decoder);
+        if (!_decoderPool.TryGetValue(decoder.MaxObjectBytes, out var queue))
+        {
+            throw new InvalidOperationException("Encoder instance does not match any known pool.");
+        }
+
+        queue.Enqueue(decoder);
     }
 
     public static void SetSimdEnabled(bool enabled) => Simd.SetEnabled(enabled);
@@ -109,8 +122,13 @@ public partial class RaptorQ_Version1 : IFountain
         {
         }
 
+        public int MaxObjectBytes => _maxObjectBytes;
+
         public void Initialize(int maxObjectBytes, in FountainEncoderOptions options)
         {
+            if (_initialized)
+                throw new InvalidOperationException("Already Initialized.");
+
             _opt = options;
             _packetSize = options.PacketSize;
             if (_packetSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.PacketSize));
@@ -341,8 +359,13 @@ public partial class RaptorQ_Version1 : IFountain
         {
         }
 
+        public int MaxObjectBytes => _maxObjectBytes;
+
         public void Initialize(int maxObjectBytes, in FountainDecoderOptions options)
         {
+            if (_initialized)
+                throw new InvalidOperationException("Already Initialized.");
+
             _opt = options;
             _packetSize = options.PacketSize;
             if (_packetSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.PacketSize));

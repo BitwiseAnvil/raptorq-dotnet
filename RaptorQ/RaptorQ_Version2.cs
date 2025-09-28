@@ -8,59 +8,20 @@ namespace RaptorQ;
 
 public partial class RaptorQ_Version2 : IFountain
 {
-    private readonly ConcurrentQueue<FountainEncoderV1> _encoderPool = new();
-    private readonly ConcurrentQueue<FountainDecoderV1> _decoderPool = new();
+    private readonly ConcurrentDictionary<int, ConcurrentQueue<IFountainEncoder>> _encoderPool = new();
+    private readonly ConcurrentDictionary<int, ConcurrentQueue<IFountainDecoder>> _decoderPool = new();
     private static byte[]? s_galoisMultiplyTable;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static byte[] GetGaloisMultiplyTable()
-    {
-        return Volatile.Read(ref s_galoisMultiplyTable) ?? EnsureGaloisFieldMultiplyTable();
-    }
-
-    private static byte[] EnsureGaloisFieldMultiplyTable()
-    {
-        var existing = Volatile.Read(ref s_galoisMultiplyTable);
-        if (existing is not null)
-        {
-            return existing;
-        }
-
-        byte[] created = CreateGaloisFieldMultiplyTable();
-        byte[]? prior = Interlocked.CompareExchange(ref s_galoisMultiplyTable, created, null);
-        return prior ?? created;
-    }
-
-    private static byte[] CreateGaloisFieldMultiplyTable()
-    {
-        byte[] table = new byte[256 * 256];
-        for (int left = 1; left < 256; left += 1)
-        {
-            int leftIndex = left << 8;
-            int leftLog = Rfc6330Tables.OctLog[left];
-            for (int right = 1; right < 256; right += 1)
-            {
-                int logSum = leftLog + Rfc6330Tables.OctLog[right];
-                if (logSum >= GaloisField256GeneratorOrder)
-                {
-                    logSum -= GaloisField256GeneratorOrder;
-                }
-
-                table[leftIndex | right] = Rfc6330Tables.OctExp[logSum];
-            }
-        }
-
-        return table;
-    }
 
     public IFountainEncoder RentEncoder(int maxObjectBytes, in FountainEncoderOptions options)
     {
-        if (!_encoderPool.TryDequeue(out var encoder))
+        ConcurrentQueue<IFountainEncoder> queue = _encoderPool.GetOrAdd(maxObjectBytes, key => new ConcurrentQueue<IFountainEncoder>());
+
+        if (!queue.TryDequeue(out var encoder))
         {
             encoder = new FountainEncoderV1();
+            encoder.Initialize(maxObjectBytes, in options);
         }
 
-        encoder.Initialize(maxObjectBytes, in options);
         return encoder;
     }
 
@@ -71,22 +32,29 @@ public partial class RaptorQ_Version2 : IFountain
             throw new ArgumentNullException(nameof(encoder));
         }
 
-        if (encoder is not FountainEncoderV1 concrete)
+        if (encoder is not FountainEncoderV1)
         {
             throw new ArgumentException("Encoder instance was not created by this implementation.", nameof(encoder));
         }
 
-        _encoderPool.Enqueue(concrete);
+        if (!_encoderPool.TryGetValue(encoder.MaxObjectBytes, out var queue))
+        {
+            throw new InvalidOperationException("Encoder instance does not match any known pool.");
+        }
+
+        queue.Enqueue(encoder);
     }
 
     public IFountainDecoder RentDecoder(int maxObjectBytes, in FountainDecoderOptions options)
     {
-        if (!_decoderPool.TryDequeue(out var decoder))
+        ConcurrentQueue<IFountainDecoder> queue = _decoderPool.GetOrAdd(maxObjectBytes, key => new ConcurrentQueue<IFountainDecoder>());
+
+        if (!queue.TryDequeue(out var decoder))
         {
             decoder = new FountainDecoderV1();
+            decoder.Initialize(maxObjectBytes, in options);
         }
 
-        decoder.Initialize(maxObjectBytes, in options);
         return decoder;
     }
 
@@ -97,13 +65,17 @@ public partial class RaptorQ_Version2 : IFountain
             throw new ArgumentNullException(nameof(decoder));
         }
 
-        if (decoder is not FountainDecoderV1 concrete)
+        if (decoder is not FountainDecoderV1)
         {
             throw new ArgumentException("Decoder instance was not created by this implementation.", nameof(decoder));
         }
 
-        concrete.Reset();
-        _decoderPool.Enqueue(concrete);
+        if (!_decoderPool.TryGetValue(decoder.MaxObjectBytes, out var queue))
+        {
+            throw new InvalidOperationException("Encoder instance does not match any known pool.");
+        }
+
+        queue.Enqueue(decoder);
     }
 
     public static void SetSimdEnabled(bool enabled) => Simd.SetEnabled(enabled);
@@ -124,6 +96,8 @@ public partial class RaptorQ_Version2 : IFountain
         private int _headerBytes;
         private int _T; // symbol size
         private bool _initialized;
+        private int _maxObjectBytes;
+        private int _maxSourceSymbols;
 
         // Preallocated work buffers sized for max F
         private byte[] _matrix = Array.Empty<byte>();            // L_max * L_max
@@ -148,8 +122,13 @@ public partial class RaptorQ_Version2 : IFountain
         {
         }
 
+        public int MaxObjectBytes => _maxObjectBytes;
+
         public void Initialize(int maxObjectBytes, in FountainEncoderOptions options)
         {
+            if (_initialized)
+                throw new InvalidOperationException("Already Initialized.");
+
             _opt = options;
             _packetSize = options.PacketSize;
             if (_packetSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.PacketSize));
@@ -157,11 +136,14 @@ public partial class RaptorQ_Version2 : IFountain
             if (_headerBytes < 2 + 4) throw new ArgumentException("Header too small; must include Version/Flags and FEC Payload ID.");
             _T = _packetSize - _headerBytes;
             if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
+            if (maxObjectBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
 
             EnsureGaloisFieldMultiplyTable();
 
             // Worst-case K for given max F with constant T
-            int K_max = checked((maxObjectBytes + _T - 1) / _T);
+            long maxBytesRounded = ((long)maxObjectBytes + _T - 1);
+            if (maxBytesRounded < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
+            int K_max = checked((int)(maxBytesRounded / _T));
             if (K_max < 2) K_max = 2; // enforce min supported
             var psMax = new RaptorQParameterSet(K_max);
             int L_max = psMax.L;
@@ -172,7 +154,10 @@ public partial class RaptorQ_Version2 : IFountain
             _rhs = new byte[checked(L_max * _T)];
             _intermediate = new byte[checked(L_max * _T)];
             _workspace = new int[checked(L_max * 2)];
-            _sourceStaging = new byte[checked(K_max * _T)];
+            _sourceStaging = new byte[checked((int)((long)K_max * _T))];
+
+            _maxObjectBytes = maxObjectBytes;
+            _maxSourceSymbols = K_max;
 
             _initialized = true;
         }
@@ -182,9 +167,18 @@ public partial class RaptorQ_Version2 : IFountain
             if (!_initialized) throw new InvalidOperationException("Initialize must be called first.");
             _objectId = objectId;
 
+            if ((uint)objectBytes.Length > (uint)_maxObjectBytes)
+            {
+                throw new ArgumentOutOfRangeException(nameof(objectBytes), objectBytes.Length, "Object exceeds maxObjectBytes configured during Initialize.");
+            }
+
             // Z=1 profile
             _K = checked((objectBytes.Length + _T - 1) / _T);
             if (_K < 2) _K = 2; // RFC tables expect at least 2
+            if (_K > _maxSourceSymbols)
+            {
+                throw new ArgumentOutOfRangeException(nameof(objectBytes), objectBytes.Length, "Object requires more symbols than permitted by maxObjectBytes.");
+            }
             _ps = new RaptorQParameterSet(_K);
             _KPrime = _ps.KPrime;
             _L = _ps.L;
@@ -331,6 +325,9 @@ public partial class RaptorQ_Version2 : IFountain
         private int _headerBytes;
         private int _T; // symbol size
         private bool _initialized;
+        private int _maxObjectBytes;
+        private int _maxSourceSymbols;
+        private int _maxKPrime;
 
         // Current object
         private uint _objectId;
@@ -362,8 +359,13 @@ public partial class RaptorQ_Version2 : IFountain
         {
         }
 
+        public int MaxObjectBytes => _maxObjectBytes;
+
         public void Initialize(int maxObjectBytes, in FountainDecoderOptions options)
         {
+            if (_initialized)
+                throw new InvalidOperationException("Already Initialized.");
+
             _opt = options;
             _packetSize = options.PacketSize;
             if (_packetSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.PacketSize));
@@ -371,11 +373,14 @@ public partial class RaptorQ_Version2 : IFountain
             if (_headerBytes < 2 + 4) throw new ArgumentException("Header too small; must include Version/Flags and FEC Payload ID.");
             _T = _packetSize - _headerBytes;
             if (_T <= 0) throw new ArgumentException("PacketSize too small for the configured header.");
+            if (maxObjectBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
 
             EnsureGaloisFieldMultiplyTable();
 
             // Worst-case K for given max F
-            int K_max = checked((maxObjectBytes + _T - 1) / _T);
+            long maxBytesRounded = ((long)maxObjectBytes + _T - 1);
+            if (maxBytesRounded < 0) throw new ArgumentOutOfRangeException(nameof(maxObjectBytes));
+            int K_max = checked((int)(maxBytesRounded / _T));
             if (K_max < 2) K_max = 2;
             var psMax = new RaptorQParameterSet(K_max);
             int L_max = psMax.L;
@@ -385,7 +390,7 @@ public partial class RaptorQ_Version2 : IFountain
             _rhs = new byte[checked(L_max * _T)];
             _intermediate = new byte[checked(L_max * _T)];
             _workspace = new int[checked(L_max * 2)];
-            _recvSymbols = new byte[checked(KPrime_max * _T)];
+            _recvSymbols = new byte[checked((int)((long)KPrime_max * _T))];
             _recvIds = new int[KPrime_max];
 
             // Dedup set sized to >= 2*KPrime_max (power-of-two)
@@ -395,8 +400,12 @@ public partial class RaptorQ_Version2 : IFountain
             for (int i = 0; i < setSize; i++) _esiSet[i] = -1;
             _esiMask = setSize - 1;
 
-            int decodedCapacity = checked(K_max * _T);
+            int decodedCapacity = checked((int)((long)K_max * _T));
             _decodedObject = new byte[decodedCapacity];
+
+            _maxObjectBytes = maxObjectBytes;
+            _maxSourceSymbols = K_max;
+            _maxKPrime = KPrime_max;
 
             _initialized = true;
             Reset();
@@ -410,10 +419,22 @@ public partial class RaptorQ_Version2 : IFountain
             _desc = descriptor;
             if (descriptor.SourceBlocks != 1) throw new NotSupportedException("This decoder implementation supports Z=1 only.");
             if (descriptor.SymbolSize != _T) throw new InvalidOperationException("Descriptor symbol size does not match configured PacketSize/header.");
+            if (descriptor.ObjectLength > (uint)_maxObjectBytes)
+            {
+                throw new ArgumentOutOfRangeException(nameof(descriptor), "Descriptor exceeds maxObjectBytes configured during Initialize.");
+            }
             _K = checked((int)((descriptor.ObjectLength + descriptor.SymbolSize - 1) / descriptor.SymbolSize));
             if (_K < 2) _K = 2;
+            if (_K > _maxSourceSymbols)
+            {
+                throw new ArgumentOutOfRangeException(nameof(descriptor), "Descriptor requires more symbols than configured capacity.");
+            }
             _ps = new RaptorQParameterSet(_K);
             _KPrime = _ps.KPrime;
+            if (_KPrime > _maxKPrime)
+            {
+                throw new ArgumentOutOfRangeException(nameof(descriptor), "Descriptor exceeds decoder capacity.");
+            }
             _L = _ps.L;
             _haveDescriptor = true;
             _replaceBase = _K < _KPrime ? _K : 0;
@@ -426,7 +447,6 @@ public partial class RaptorQ_Version2 : IFountain
             if (!_initialized) throw new InvalidOperationException("Initialize first.");
             if (packet.Length != _packetSize) { info = default; return DecodeAccept.IgnoredBadHeader; }
 
-            // Parse header (Version, Flags, optional IDs, FPI, inline OTI reserved area)
             byte version = packet[0];
             var flags = (FountainHeaderFlags)packet[1];
             if (version != _opt.HeaderLayout.Version) { info = default; return DecodeAccept.IgnoredBadHeader; }
@@ -463,6 +483,7 @@ public partial class RaptorQ_Version2 : IFountain
                         uint computedOtiId = Crc32CComputeForOti(F, T, Z, Al);
                         // sanity checks
                         if (T != _T) { info = default; return DecodeAccept.IgnoredBadHeader; }
+                        if (F > (uint)_maxObjectBytes) { info = default; return DecodeAccept.IgnoredBadHeader; }
                         // Start object implicitly
                         var desc = new FountainDescriptor(F, T, Z, Al, (flags & FountainHeaderFlags.Systematic) != 0, computedOtiId);
                         BeginObject(objectId, in desc);
@@ -740,6 +761,47 @@ public partial class RaptorQ_Version2 : IFountain
                 return value;
             }
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static byte[] GetGaloisMultiplyTable()
+    {
+        return Volatile.Read(ref s_galoisMultiplyTable) ?? EnsureGaloisFieldMultiplyTable();
+    }
+
+    private static byte[] EnsureGaloisFieldMultiplyTable()
+    {
+        var existing = Volatile.Read(ref s_galoisMultiplyTable);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        byte[] created = CreateGaloisFieldMultiplyTable();
+        byte[]? prior = Interlocked.CompareExchange(ref s_galoisMultiplyTable, created, null);
+        return prior ?? created;
+    }
+
+    private static byte[] CreateGaloisFieldMultiplyTable()
+    {
+        byte[] table = new byte[256 * 256];
+        for (int left = 1; left < 256; left += 1)
+        {
+            int leftIndex = left << 8;
+            int leftLog = Rfc6330Tables.OctLog[left];
+            for (int right = 1; right < 256; right += 1)
+            {
+                int logSum = leftLog + Rfc6330Tables.OctLog[right];
+                if (logSum >= GaloisField256GeneratorOrder)
+                {
+                    logSum -= GaloisField256GeneratorOrder;
+                }
+
+                table[leftIndex | right] = Rfc6330Tables.OctExp[logSum];
+            }
+        }
+
+        return table;
     }
 
     // =========================

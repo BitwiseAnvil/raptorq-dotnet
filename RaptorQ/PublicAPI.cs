@@ -25,6 +25,7 @@ public interface IFountainEncoder
     void Initialize(int maxObjectBytes, in FountainEncoderOptions options);
     FountainDescriptor BeginObject(uint objectId, ReadOnlySpan<byte> objectBytes, FountainDescriptor? requested = null);
     bool TryWriteNextPacket(Span<byte> destination, out FountainPacketInfo info);
+    int MaxObjectBytes { get; }
 }
 
 public interface IFountainDecoder
@@ -32,11 +33,12 @@ public interface IFountainDecoder
     void Initialize(int maxObjectBytes, in FountainDecoderOptions options);
     void BeginObject(uint objectId, in FountainDescriptor descriptor);
     DecodeAccept Ingest(ReadOnlySpan<byte> packet, out FountainPacketInfo info);
-    bool IsComplete { get; }
     ReadOnlySpan<byte> GetObjectSpan();
     int CopyObject(Span<byte> destination);
     void Reset();
     DecodeProgress Progress { get; }
+    int MaxObjectBytes { get; }
+    bool IsComplete { get; }
 }
 
 // =========================
