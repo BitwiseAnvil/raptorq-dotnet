@@ -41,7 +41,7 @@
 
 ## G. Robustness
 - [ ] Fuzz malformed headers & random payload sizes; decoder returns correct `DecodeAccept` codes; no crashes.
-- [ ] Dedup set sized ≥ 2×K′; no infinite loops in probing.
+- [x] Dedup set sized >= 2xK'; no infinite loops in probing.
 - [ ] Max object sizing respected; `Initialize` throws on invalid params only.
 
 ## H. Documentation
@@ -54,5 +54,5 @@
 
 ### Change Log
 - 2025-09-28 (assistant): Refactored RaptorQ.Runner to be argument-free, emit V1 vs V2 matrix, and auto-capture CSV artifacts.
-
+- 2025-09-28 (assistant): Strengthened decoder dedup hashing with odd-step probing and added clustering unit test.
 

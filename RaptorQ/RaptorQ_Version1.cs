@@ -688,32 +688,56 @@ public partial class RaptorQ_Version1 : IFountain
         private bool InsertEsi(int esi)
         {
             int mask = _esiMask;
-            int slot = HashMix(esi) & mask;
+            if (mask == 0)
+            {
+                ref int slotRef = ref _esiSet[0];
+                if (slotRef == esi)
+                {
+                    return false;
+                }
+
+                slotRef = esi;
+                return true;
+            }
+
+            uint maskValue = (uint)mask;
+            uint hash = HashMix((uint)esi);
+            uint slot = hash & maskValue;
+            uint step = ((hash >> 16) | 1u) & maskValue;
+
             while (true)
             {
-                int cur = _esiSet[slot];
-                if (cur == -1)
+                ref int entry = ref _esiSet[(int)slot];
+                int current = entry;
+                if (current == -1)
                 {
-                    _esiSet[slot] = esi;
+                    entry = esi;
                     return true;
                 }
-                if (cur == esi) return false;
-                slot = (slot + 1) & mask;
+
+                if (current == esi)
+                {
+                    return false;
+                }
+
+                slot = (slot + step) & maskValue;
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        private static int HashMix(int x)
+        private static uint HashMix(uint value)
         {
             unchecked
             {
-                uint z = (uint)x + 0x9E3779B9u;
-                z ^= z >> 16;
-                z *= 0x85EBCA6Bu;
-                z ^= z >> 13;
-                z *= 0xC2B2AE35u;
-                z ^= z >> 16;
-                return (int)z;
+                value += 0x9E3779B9u;
+                value ^= value >> 16;
+                value *= 0x85EBCA6Bu;
+                value ^= value >> 13;
+                value *= 0xC2B2AE35u;
+                value ^= value >> 16;
+                value *= 0x9E3779B1u;
+                value ^= value >> 15;
+                return value;
             }
         }
     }
@@ -2317,5 +2341,4 @@ public partial class RaptorQ_Version1 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
-
 
