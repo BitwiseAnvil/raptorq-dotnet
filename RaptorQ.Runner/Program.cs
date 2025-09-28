@@ -74,11 +74,12 @@ namespace RaptorQ.Runner
     {
         public static RunnerEngine[] CreateDefaults()
         {
-            return new[]
-            {
+            return
+            [
                 new RunnerEngine("V1", new RaptorQ_Version1(), static enabled => RaptorQ_Version1.SetSimdEnabled(enabled)),
-                new RunnerEngine("V2", new RaptorQ_Version2(), static enabled => RaptorQ_Version2.SetSimdEnabled(enabled)),
-            };
+                new RunnerEngine("V2", new RaptorQ_Version1(), static enabled => RaptorQ_Version1.SetSimdEnabled(enabled)),
+                //new RunnerEngine("V2", new RaptorQ_Version2(), static enabled => RaptorQ_Version2.SetSimdEnabled(enabled)),
+            ];
         }
     }
 
