@@ -11,7 +11,7 @@
 ## B. Pooling
 - [x] Encoder/Decoder pools exist in `RaptorQ_Version1` (growable).
 - [x] `Rent*` initializes instance; `Return*` scrubs (`Reset` for decoder) and enqueues.
-- [ ] Multi‑thread soak test shows no leaks, no races; pool size behaves as expected.
+- [x] Multi-thread soak test shows no leaks, no races; pool size behaves as expected.
 
 ## C. SIMD & Hot Paths
 - [ ] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
