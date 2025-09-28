@@ -89,6 +89,32 @@ public sealed class ConformanceUnitTests
         Assert.Equal(expected, actual);
     }
 
+    [Fact]
+    public void PopulateHdpcRows_VectorMatchesScalar()
+    {
+        var parameters = new RaptorQ_Version1.RaptorQParameterSet(10);
+        int entries = parameters.L * parameters.L;
+
+        var scalar = new byte[entries];
+        var vector = new byte[entries];
+        bool original = RaptorQ_Version1.IsSimdEnabled;
+
+        try
+        {
+            RaptorQ_Version1.SetSimdEnabled(false);
+            RaptorQ_Version1.PopulateHdpcRows(scalar, in parameters);
+
+            RaptorQ_Version1.SetSimdEnabled(true);
+            RaptorQ_Version1.PopulateHdpcRows(vector, in parameters);
+        }
+        finally
+        {
+            RaptorQ_Version1.SetSimdEnabled(original);
+        }
+
+        Assert.Equal(scalar, vector);
+    }
+
     private static int ReferenceDegreeSample(uint value, int symbolCount)
     {
         if (symbolCount < 2)
@@ -340,3 +366,4 @@ public sealed class ConformanceUnitTests
         return Rfc6330Tables.OctExp[logSum];
     }
 }
+

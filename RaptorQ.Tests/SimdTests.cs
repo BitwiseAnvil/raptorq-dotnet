@@ -233,6 +233,22 @@ public sealed class SimdTests
         Assert.Equal(expected, data);
     }
 
+    [Fact]
+    public void MultiplyInPlace_VectorMatchesScalar_SpecificValues()
+    {
+        using var guard = new SimdStateGuard();
+        byte[] values = new byte[] { 0x02, 0x04, 0x08, 0x10, 0x1D, 0x3A, 0x74 };
+        byte[] expected = (byte[])values.Clone();
+
+        RaptorQ_Version1.SetSimdEnabled(false);
+        RaptorQ_Version1.SymbolMultiply(expected, 2);
+
+        RaptorQ_Version1.SetSimdEnabled(true);
+        RaptorQ_Version1.SymbolMultiply(values, 2);
+
+        Assert.Equal(expected, values);
+    }
+
     private static byte[] CreateSequentialBytes(int length, int seed)
     {
         var buffer = new byte[length];
@@ -276,4 +292,21 @@ public sealed class SimdTests
             RaptorQ_Version1.SetSimdEnabled(_original);
         }
     }
+
+    [Fact]
+    public void MultiplyInPlace_VectorMatchesScalar_Stackalloc()
+    {
+        using var guard = new SimdStateGuard();
+        Span<byte> stackValues = stackalloc byte[] { 0x02, 0x04, 0x08, 0x10, 0x1D, 0x3A, 0x74 };
+        Span<byte> stackExpected = stackalloc byte[] { 0x02, 0x04, 0x08, 0x10, 0x1D, 0x3A, 0x74 };
+
+        RaptorQ_Version1.SetSimdEnabled(false);
+        RaptorQ_Version1.SymbolMultiply(stackExpected, 2);
+
+        RaptorQ_Version1.SetSimdEnabled(true);
+        RaptorQ_Version1.SymbolMultiply(stackValues, 2);
+
+        Assert.Equal(stackExpected.ToArray(), stackValues.ToArray());
+    }
 }
+

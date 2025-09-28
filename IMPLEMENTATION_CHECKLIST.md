@@ -56,3 +56,4 @@
 - 2025-09-28 (assistant): Refactored RaptorQ.Runner to be argument-free, emit V1 vs V2 matrix, and auto-capture CSV artifacts.
 - 2025-09-28 (assistant): Strengthened decoder dedup hashing with odd-step probing and added clustering unit test.
 
+- 2025-09-29 (assistant): Added regression tests comparing SIMD-enabled and scalar HDPC row generation and targeted multiply-in-place scenarios.
