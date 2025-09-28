@@ -14,7 +14,7 @@
 - [x] Multi-thread soak test shows no leaks, no races; pool size behaves as expected.
 
 ## C. SIMD & Hot Paths
-- [ ] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
+- [x] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
 - [ ] `SymbolXor`, `MultiplyAdd`, `SymbolMultiply`, row ops use `Simd` helpers.
 - [ ] **GF(256) 64 KiB** multiply table built once (static or in `Initialize`), reused by both enc/dec.
 - [ ] Optional **B‑mode** nibble‑LUT shuffle path implemented behind perf switch.
