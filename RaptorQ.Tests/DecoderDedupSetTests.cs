@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System.Reflection;
 
 namespace RaptorQ.Tests;
@@ -178,4 +177,3 @@ public sealed class DecoderDedupSetTests
         }
     }
 }
-

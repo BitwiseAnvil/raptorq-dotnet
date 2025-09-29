@@ -366,4 +366,3 @@ public sealed class ConformanceUnitTests
         return Rfc6330Tables.OctExp[logSum];
     }
 }
-

@@ -1,5 +1,3 @@
-using RaptorQ;
-
 namespace RaptorQ.Tests;
 
 internal static class TestOptions

@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Collections.Generic;
 
 namespace RaptorQ.Tests;
 
@@ -234,4 +233,3 @@ public sealed class DecoderFuzzTests
         }
     }
 }
-

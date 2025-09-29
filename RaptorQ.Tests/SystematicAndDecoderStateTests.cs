@@ -295,5 +295,3 @@ public sealed class SystematicAndDecoderStateTests
         }
     }
 }
-
-

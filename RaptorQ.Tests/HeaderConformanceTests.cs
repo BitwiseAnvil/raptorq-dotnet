@@ -223,7 +223,3 @@ public sealed class HeaderConformanceTests
         return (ushort)((span[0] << 8) | span[1]);
     }
 }
-
-
-
-

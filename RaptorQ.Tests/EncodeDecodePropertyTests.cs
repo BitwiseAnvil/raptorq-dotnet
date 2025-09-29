@@ -222,5 +222,3 @@ public sealed class EncodeDecodePropertyTests
         }
     }
 }
-
-

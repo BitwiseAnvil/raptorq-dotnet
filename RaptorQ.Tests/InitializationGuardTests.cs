@@ -126,4 +126,3 @@ public sealed class InitializationGuardTests
             otiInlineBytes: 8);
     }
 }
-

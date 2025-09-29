@@ -1,6 +1,3 @@
-using System;
-using Xunit;
-
 namespace RaptorQ.Tests;
 
 [CollectionDefinition(Name, DisableParallelization = true)]
@@ -352,4 +349,3 @@ public sealed class SimdTests
         Assert.Equal(stackExpected.ToArray(), stackValues.ToArray());
     }
 }
-

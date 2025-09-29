@@ -1,4 +1,3 @@
-using System;
 using System.Runtime.CompilerServices;
 
 namespace RaptorQ;
@@ -328,5 +327,3 @@ public readonly ref struct DecodeProgress
 
     public double Fraction => SymbolsRequired == 0 ? 0 : (double)UniqueSymbolsAccepted / SymbolsRequired;
 }
-
-

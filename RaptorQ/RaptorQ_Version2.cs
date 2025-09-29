@@ -2630,12 +2630,3 @@ public partial class RaptorQ_Version2 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
-
-
-
-
-
-
-
-
-

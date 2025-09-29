@@ -884,4 +884,3 @@ internal sealed class TestVectorVerifierApp
     private readonly record struct VectorHeader(int SourceSymbolCount, int SymbolSize, int RepairSymbolCount);
     private readonly record struct VectorSymbolEntry(int LineNumber, int Esi, string Payload, bool IsHex);
 }
-
