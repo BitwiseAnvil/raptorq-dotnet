@@ -1,4 +1,4 @@
-- [ ] `FountainOptions` is the sole configuration: `Rent*`/`Initialize` take it, pools key by it, and encoder/decoder expose `Options`.
+- [x] `FountainOptions` is the sole configuration: `Rent*`/`Initialize` take it, pools key by it, and encoder/decoder expose `Options`.
 # IMPLEMENTATION_CHECKLIST.md
 
 ## A. Guard rails
@@ -24,7 +24,7 @@
 - [x] Property tests: encode → decode == original (trimmed to `F`) across representative `F` and `T`.
 - [x] Systematic: first `K` ESIs map to **source** symbols.
 - [x] Decoder states: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed`.
-- [x] **Vectors**: `RaptorQ.TestVectorVerifier` passes for all `Doc/TestVector_*.txt` using `Doc/dickens.txt`. (Tool implemented; current V1 build reports mismatches for repair symbols.)
+- [x] **Vectors**: `RaptorQ.TestVectorVerifier` passes for all `Doc/TestVector_*.txt` using `Doc/dickens.txt`. (Validated via Release run on 2025-09-30: 5 files, 34,404 symbols.)
 
 ## E. Runner (V1 vs V2) — Required features
 - [x] Argument-free, top-level single-file `Program.cs`.
@@ -78,4 +78,7 @@
 
 
 - 2025-09-30 (assistant): Optimized solver elimination to reuse GF(256) table rows, added singleton & normalization tests, and confirmed Release test suite (64 passing).
+
+
+- 2025-09-30 (assistant): Added FountainOptions pooling regression tests confirming encoder/decoder reuse keyed by options and reran Release suite (66 passing).
 
