@@ -7,59 +7,81 @@ internal class Program
     {
         Console.WriteLine("RaptorQ Example");
 
-        string file = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Docs", "dickens.txt"));
-        byte[] data2 = File.ReadAllBytes(file);
-
-        ReadOnlySpan<byte> data = data2.AsSpan(0, Math.Min(data2.Length, 32 * 1024));
-
-        var layout = new FountainHeaderLayout(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
-        FountainOptions options = new(data.Length, 1280, layout);
-
-        RaptorQ_Version1 fountain = new();
-        IFountainEncoder encoder = fountain.RentEncoder(in options);
-        IFountainDecoder decoder = fountain.RentDecoder(in options);
-
-        FountainDescriptor descriptor = encoder.BeginObject(1u, data);
-        decoder.BeginObject(1u, in descriptor);
-
-        byte[] packet = new byte[options.PacketSize];
-        int sent = 0;
-        int received = 0;
-
-        Stopwatch stopwatch = Stopwatch.StartNew();
-
-        do
+        try
         {
-            if (!encoder.TryWriteNextPacket(packet, out _))
-                throw new InvalidOperationException("Encoder stopped unexpectedly.");
-            sent++;
-            received++;
+            string file = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Docs", "dickens.txt"));
+            byte[] data2 = File.ReadAllBytes(file);
+            ReadOnlySpan<byte> data = data2; //.AsSpan(0, Math.Min(data2.Length, 16 * 1024 * 1024));
 
-            DecodeAccept accept = decoder.Ingest(packet, out _);
-            if (accept == DecodeAccept.Completed)
-                break;
-            if (accept != DecodeAccept.Accepted && accept != DecodeAccept.Duplicate)
-                throw new InvalidOperationException($"Decoder rejected packet with status {accept}.");
+            var layout = new FountainHeaderLayout(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
+            FountainOptions options = new(data.Length, 1280, layout);
 
-            if (stopwatch.Elapsed.TotalSeconds > 30)
-                throw new TimeoutException("Decoding taking too long.");
+            RaptorQ_Version1 fountain = new();
+            IFountainEncoder? encoder = null;
+            IFountainDecoder? decoder = null;
+
+            try
+            {
+                encoder = fountain.RentEncoder(in options);
+                decoder = fountain.RentDecoder(in options);
+
+                FountainDescriptor descriptor = encoder.BeginObject(1u, data);
+                decoder.BeginObject(1u, in descriptor);
+
+                byte[] packet = new byte[options.PacketSize];
+                int sent = 0;
+                int received = 0;
+
+                Stopwatch stopwatch = Stopwatch.StartNew();
+
+                do
+                {
+                    if (!encoder.TryWriteNextPacket(packet, out _))
+                        throw new InvalidOperationException("Encoder stopped unexpectedly.");
+                    sent++;
+                    received++;
+
+                    DecodeAccept accept = decoder.Ingest(packet, out _);
+                    if (accept == DecodeAccept.Completed)
+                        break;
+                    if (accept != DecodeAccept.Accepted && accept != DecodeAccept.Duplicate)
+                        throw new InvalidOperationException($"Decoder rejected packet with status {accept}.");
+
+                    if (stopwatch.Elapsed.TotalSeconds > 30)
+                        throw new TimeoutException("Decoding taking too long.");
+                }
+                while (!decoder.IsComplete);
+
+                bool ok = decoder.GetObjectSpan().SequenceEqual(data);
+
+                Console.WriteLine($"Decoded after {sent} sends with {received} receives.");
+
+                if (!ok)
+                {
+                    Console.Error.WriteLine("FAILED: Decoded data does not match original.");
+                    return 1;
+                }
+
+                Console.WriteLine("Success.");
+                return 0;
+            }
+            finally
+            {
+                if (encoder is not null)
+                {
+                    fountain.ReturnEncoder(encoder);
+                }
+
+                if (decoder is not null)
+                {
+                    fountain.ReturnDecoder(decoder);
+                }
+            }
         }
-        while (!decoder.IsComplete);
-
-        bool ok = decoder.GetObjectSpan().SequenceEqual(data);
-
-        fountain.ReturnEncoder(encoder);
-        fountain.ReturnDecoder(decoder);
-
-        Console.WriteLine($"Decoded after {sent} sends with {received} receives.");
-
-        if (!ok)
+        catch (Exception ex)
         {
-            Console.WriteLine("FAILED: Decoded data does not match original.");
+            Console.Error.WriteLine($"Example failed: {ex.Message}");
             return 1;
         }
-
-        Console.WriteLine("Success.");
-        return 0;
     }
 }
