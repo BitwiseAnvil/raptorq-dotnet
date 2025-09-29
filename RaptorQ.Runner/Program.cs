@@ -6,6 +6,8 @@ using System.Text;
 
 try
 {
+    Console.WriteLine("RaptorQ Runner");
+
     var options = RaptorQ.Runner.RunnerOptions.CreateDefaults();
     var engines = RaptorQ.Runner.RunnerEngine.CreateDefaults();
 

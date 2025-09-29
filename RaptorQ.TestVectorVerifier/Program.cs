@@ -5,6 +5,8 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 
+Console.WriteLine("RaptorQ TestVectorVerfer");
+
 try
 {
     var app = new TestVectorVerifierApp();

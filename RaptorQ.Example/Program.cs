@@ -1,13 +1,16 @@
 using RaptorQ;
+using System.Diagnostics;
 
 internal class Program
 {
     private static int Main(string[] args)
     {
+        Console.WriteLine("RaptorQ Example");
+
         string file = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Docs", "dickens.txt"));
         byte[] data2 = File.ReadAllBytes(file);
 
-        ReadOnlySpan<byte> data = data2.AsSpan(0, Math.Min(data2.Length, 64 * 1024));
+        ReadOnlySpan<byte> data = data2.AsSpan(0, Math.Min(data2.Length, 32 * 1024));
 
         FountainOptions options = new(data.Length, 1280, new FountainHeaderLayout());
 
@@ -23,6 +26,8 @@ internal class Program
         int sent = 0;
         int received = 0;
 
+        Stopwatch stopwatch = Stopwatch.StartNew();
+
         do
         {
             if (!encoder.TryWriteNextPacket(packet, out _))
@@ -34,6 +39,9 @@ internal class Program
             DecodeAccept a = decoder.Ingest(packet, out _);
             if (a == DecodeAccept.Completed)
                 break;
+
+            if (stopwatch.Elapsed.TotalSeconds > 30)
+                throw new TimeoutException("Decoding taking too long.");
         }
         while (!decoder.IsComplete);
 
