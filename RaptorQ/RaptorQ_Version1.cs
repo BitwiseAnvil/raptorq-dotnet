@@ -583,11 +583,7 @@ public partial class RaptorQ_Version1 : IFountain
             // ===== Systematic no-loss fast-path =====
             if ((flags & FountainHeaderFlags.Systematic) != 0)
             {
-                if (TryAcceptSystematic(esi, payload))
-                {
-                    if (_complete)
-                        return DecodeAccept.Completed; // finished with zero matrix work
-                }
+                TryAcceptSystematic(esi, payload);
             }
             // ========================================
 
@@ -732,17 +728,18 @@ public partial class RaptorQ_Version1 : IFountain
             Simd.Copy(dst, payload);
 
             _sysUniqueCount++;
-            if (_sysUniqueCount == _K)
-            {
-                _decodedLength = checked((int)_desc.ObjectLength);
-                _complete = true;
-            }
             return true;
         }
 
         private bool TryDecode()
         {
             Debug.Assert(_recvCount >= _KPrime);
+
+            if (_sysUniqueCount == _K)
+            {
+                _decodedLength = checked((int)_desc.ObjectLength);
+                return true;
+            }
 
             int L = _L;
 
