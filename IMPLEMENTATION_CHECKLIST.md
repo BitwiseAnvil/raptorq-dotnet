@@ -16,7 +16,7 @@
 ## C. SIMD & hot paths
 - [x] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
 - [ ] `SymbolXor`, `MultiplyAdd`, `SymbolMultiply`, solver row ops use `Simd` helpers.
-- [ ] **GF(256) 64 KiB** multiply table built once and reused by encoder/decoder.
+- [x] **GF(256) 64 KiB** multiply table built once and reused by encoder/decoder.
 - [x] nibble‑LUT shuffle path.
 
 ## D. Conformance & correctness (V1)
@@ -75,4 +75,7 @@
 
 
 - 2025-09-30 (assistant): Enforced encoder/decoder maxObjectBytes guards and added initialization guard tests covering oversize inputs.
+
+
+- 2025-09-30 (assistant): Optimized solver elimination to reuse GF(256) table rows, added singleton & normalization tests, and confirmed Release test suite (64 passing).
 

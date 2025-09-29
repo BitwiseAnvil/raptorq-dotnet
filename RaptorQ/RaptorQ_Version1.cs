@@ -772,6 +772,14 @@ public partial class RaptorQ_Version1 : IFountain
         return prior ?? created;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref byte GetGaloisMultiplyRow(byte multiplier)
+    {
+        byte[] table = GetGaloisMultiplyTable();
+        ref byte baseRef = ref MemoryMarshal.GetArrayDataReference(table);
+        return ref Unsafe.Add(ref baseRef, multiplier << 8);
+    }
+
     private static byte[] CreateGaloisFieldMultiplyTable()
     {
         byte[] table = new byte[256 * 256];
@@ -1017,8 +1025,8 @@ public partial class RaptorQ_Version1 : IFountain
             return 0;
         }
 
-        byte[] table = GetGaloisMultiplyTable();
-        return table[(left << 8) | right];
+        ref byte rowRef = ref GetGaloisMultiplyRow(left);
+        return Unsafe.Add(ref rowRef, (int)right);
     }
 
     internal static byte GaloisField256Divide(byte numerator, byte denominator)
@@ -1385,7 +1393,68 @@ public partial class RaptorQ_Version1 : IFountain
                 Span<byte> targetSymbol = rightHandSide.Slice(row * symbolSize, symbolSize);
                 MultiplyAdd(targetSymbol, pivotSymbolSpan, factor);
 
-                for (int index = eliminationStart; index < pivotColumnCount; index += 1)
+                int index = eliminationStart;
+                if (index >= pivotColumnCount)
+                {
+                    continue;
+                }
+
+                if (factor == 1)
+                {
+                    for (; index < pivotColumnCount; index += 1)
+                    {
+                        int column = pivotColumns[index];
+                        byte pivotEntry = matrix[pivotRowOffset + column];
+                        if (pivotEntry == 0)
+                        {
+                            continue;
+                        }
+
+                        int elementIndex = rowOffset + column;
+                        matrix[elementIndex] = (byte)(matrix[elementIndex] ^ pivotEntry);
+                    }
+
+                    continue;
+                }
+
+                ref byte factorRow = ref GetGaloisMultiplyRow(factor);
+                int vectorizedEnd = pivotColumnCount - 4;
+                for (; index <= vectorizedEnd; index += 4)
+                {
+                    int column0 = pivotColumns[index + 0];
+                    byte entry0 = matrix[pivotRowOffset + column0];
+                    if (entry0 != 0)
+                    {
+                        int elementIndex0 = rowOffset + column0;
+                        matrix[elementIndex0] = (byte)(matrix[elementIndex0] ^ Unsafe.Add(ref factorRow, (int)entry0));
+                    }
+
+                    int column1 = pivotColumns[index + 1];
+                    byte entry1 = matrix[pivotRowOffset + column1];
+                    if (entry1 != 0)
+                    {
+                        int elementIndex1 = rowOffset + column1;
+                        matrix[elementIndex1] = (byte)(matrix[elementIndex1] ^ Unsafe.Add(ref factorRow, (int)entry1));
+                    }
+
+                    int column2 = pivotColumns[index + 2];
+                    byte entry2 = matrix[pivotRowOffset + column2];
+                    if (entry2 != 0)
+                    {
+                        int elementIndex2 = rowOffset + column2;
+                        matrix[elementIndex2] = (byte)(matrix[elementIndex2] ^ Unsafe.Add(ref factorRow, (int)entry2));
+                    }
+
+                    int column3 = pivotColumns[index + 3];
+                    byte entry3 = matrix[pivotRowOffset + column3];
+                    if (entry3 != 0)
+                    {
+                        int elementIndex3 = rowOffset + column3;
+                        matrix[elementIndex3] = (byte)(matrix[elementIndex3] ^ Unsafe.Add(ref factorRow, (int)entry3));
+                    }
+                }
+
+                for (; index < pivotColumnCount; index += 1)
                 {
                     int column = pivotColumns[index];
                     byte pivotEntry = matrix[pivotRowOffset + column];
@@ -1395,8 +1464,7 @@ public partial class RaptorQ_Version1 : IFountain
                     }
 
                     int elementIndex = rowOffset + column;
-                    byte product = GaloisField256Multiply(pivotEntry, factor);
-                    matrix[elementIndex] = (byte)(matrix[elementIndex] ^ product);
+                    matrix[elementIndex] = (byte)(matrix[elementIndex] ^ Unsafe.Add(ref factorRow, (int)pivotEntry));
                 }
             }
         }
@@ -1466,14 +1534,68 @@ public partial class RaptorQ_Version1 : IFountain
 
     internal static void NormalizePivotRow(Span<byte> matrix, int rowOffset, Span<int> columns, int count, byte inverse)
     {
-        for (int index = 0; index < count; index += 1)
+        if (count == 0)
         {
-            int column = columns[index];
-            int elementIndex = rowOffset + column;
-            matrix[elementIndex] = GaloisField256Multiply(matrix[elementIndex], inverse);
+            return;
         }
 
         int pivotColumn = columns[0];
+        if (inverse == 1)
+        {
+            matrix[rowOffset + pivotColumn] = 1;
+            return;
+        }
+
+        ref byte inverseRow = ref GetGaloisMultiplyRow(inverse);
+
+        int index = 1;
+        int vectorizedEnd = count - 4;
+        for (; index <= vectorizedEnd; index += 4)
+        {
+            int column0 = columns[index + 0];
+            int elementIndex0 = rowOffset + column0;
+            byte value0 = matrix[elementIndex0];
+            if (value0 != 0)
+            {
+                matrix[elementIndex0] = Unsafe.Add(ref inverseRow, (int)value0);
+            }
+
+            int column1 = columns[index + 1];
+            int elementIndex1 = rowOffset + column1;
+            byte value1 = matrix[elementIndex1];
+            if (value1 != 0)
+            {
+                matrix[elementIndex1] = Unsafe.Add(ref inverseRow, (int)value1);
+            }
+
+            int column2 = columns[index + 2];
+            int elementIndex2 = rowOffset + column2;
+            byte value2 = matrix[elementIndex2];
+            if (value2 != 0)
+            {
+                matrix[elementIndex2] = Unsafe.Add(ref inverseRow, (int)value2);
+            }
+
+            int column3 = columns[index + 3];
+            int elementIndex3 = rowOffset + column3;
+            byte value3 = matrix[elementIndex3];
+            if (value3 != 0)
+            {
+                matrix[elementIndex3] = Unsafe.Add(ref inverseRow, (int)value3);
+            }
+        }
+
+        for (; index < count; index += 1)
+        {
+            int column = columns[index];
+            int elementIndex = rowOffset + column;
+            byte value = matrix[elementIndex];
+            if (value != 0)
+            {
+                matrix[elementIndex] = Unsafe.Add(ref inverseRow, (int)value);
+            }
+        }
+
         matrix[rowOffset + pivotColumn] = 1;
     }
 
