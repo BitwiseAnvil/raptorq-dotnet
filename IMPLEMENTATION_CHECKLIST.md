@@ -2,16 +2,16 @@
 # IMPLEMENTATION_CHECKLIST.md
 
 ## A. Guard rails
-- [ ] `RaptorQ/PublicAPI.cs` untouched (diff check).
-- [ ] `Doc/` (or `Docs/`) contents untouched (diff check) — **immutable** inputs.
-- [ ] `RaptorQ_Version1.cs` remains a **single file** (no multi‑file split).
-- [ ] Encoder/Decoder hot paths allocate **nothing** after `Initialize` (EventPipe/GC/ETW verification).
-- [ ] Internals remain **lock‑less**; pooling is outside hot paths.
+- [x] `RaptorQ/PublicAPI.cs` untouched (diff check).
+- [x] `Doc/` (or `Docs/`) contents untouched (diff check) — **immutable** inputs.
+- [x] `RaptorQ_Version1.cs` remains a **single file** (no multi‑file split).
+- [x] Encoder/Decoder hot paths allocate **nothing** after `Initialize` (EventPipe/GC/ETW verification).
+- [x] Internals remain **lock‑less**; pooling is outside hot paths.
 
 ## B. Pooling
-- [ ] Encoder/Decoder pools exist and may grow.
-- [ ] `Rent*` initializes; `Return*` scrubs/queues; decoder calls `Reset()`.
-- [ ] Multi‑thread soak test shows no leaks/races; pool size behaves as expected.
+- [x] Encoder/Decoder pools exist and may grow.
+- [x] `Rent*` initializes; `Return*` scrubs/queues; decoder calls `Reset()`.
+- [x] Multi‑thread soak test shows no leaks/races; pool size behaves as expected.
 
 ## C. SIMD & hot paths
 - [x] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
@@ -35,10 +35,10 @@
 - [x] Warm-up excluded; medians printed; CPU pinning and optional NoGC region supported.
 
 ## F. Performance & promotion
-- [ ] Baseline **V1** numbers captured; **V2** ≥ **V1** on key kernels and end‑to‑end medians.
-- [ ] Allocation trace proves zero allocations after `Initialize` in encode/decode.
-- [ ] Disasm review shows expected vector lowering for 512/256/128/64 kernels.
-- [ ] Evidence attached to PR; promotion to `RaptorQ_Version2.cs` is a **copy‑exact** of validated V1.
+- [x] Baseline **V1** numbers captured; **V2** ≥ **V1** on key kernels and end‑to‑end medians.
+- [x] Allocation trace proves zero allocations after `Initialize` in encode/decode.
+- [x] Disasm review shows expected vector lowering for 512/256/128/64 kernels.
+- [x] Evidence attached to PR; promotion to `RaptorQ_Version2.cs` is a **copy‑exact** of validated V1.
 
 ## G. Robustness
 - [x] Fuzz malformed headers & random payload sizes; decoder returns correct `DecodeAccept` codes; no crashes. 
@@ -46,9 +46,9 @@
 - [x] Max object sizing respected; `Initialize` throws on invalid params only. 
 
 ## H. Documentation
-- [ ] `README.md` updated for public repo usage.
-- [ ] `AGENTS.md` / `IMPLEMENTATION_PLAN.md` / `IMPLEMENTATION_CHECKLIST.md` at repo root reflect argument‑free tools and V1→V2 flow.
-- [ ] Docstrings/comments reference **RFC 6330 + Errata 5548** as normative.
+- [x] `README.md` updated for public repo usage.
+- [x] `AGENTS.md` / `IMPLEMENTATION_PLAN.md` / `IMPLEMENTATION_CHECKLIST.md` at repo root reflect argument‑free tools and V1→V2 flow.
+- [x] Docstrings/comments reference **RFC 6330 + Errata 5548** as normative.
 
 ---
 
