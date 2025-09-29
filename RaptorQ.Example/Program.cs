@@ -12,14 +12,14 @@ internal class Program
 
         ReadOnlySpan<byte> data = data2.AsSpan(0, Math.Min(data2.Length, 32 * 1024));
 
-        FountainOptions options = new(data.Length, 1280, new FountainHeaderLayout());
+        var layout = new FountainHeaderLayout(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
+        FountainOptions options = new(data.Length, 1280, layout);
 
         RaptorQ_Version1 fountain = new();
         IFountainEncoder encoder = fountain.RentEncoder(in options);
         IFountainDecoder decoder = fountain.RentDecoder(in options);
 
         FountainDescriptor descriptor = encoder.BeginObject(1u, data);
-
         decoder.BeginObject(1u, in descriptor);
 
         byte[] packet = new byte[options.PacketSize];
@@ -31,23 +31,22 @@ internal class Program
         do
         {
             if (!encoder.TryWriteNextPacket(packet, out _))
-                throw new InvalidOperationException("Encoder stopped.");
+                throw new InvalidOperationException("Encoder stopped unexpectedly.");
             sent++;
-            //if (Random.Shared.Next(10) != 0)
-            //    continue;
             received++;
-            DecodeAccept a = decoder.Ingest(packet, out _);
-            if (a == DecodeAccept.Completed)
+
+            DecodeAccept accept = decoder.Ingest(packet, out _);
+            if (accept == DecodeAccept.Completed)
                 break;
+            if (accept != DecodeAccept.Accepted && accept != DecodeAccept.Duplicate)
+                throw new InvalidOperationException($"Decoder rejected packet with status {accept}.");
 
             if (stopwatch.Elapsed.TotalSeconds > 30)
                 throw new TimeoutException("Decoding taking too long.");
         }
         while (!decoder.IsComplete);
 
-        //Some how the program never reaches here...
-
-        var ok = decoder.GetObjectSpan().SequenceEqual(data);
+        bool ok = decoder.GetObjectSpan().SequenceEqual(data);
 
         fountain.ReturnEncoder(encoder);
         fountain.ReturnDecoder(decoder);
@@ -59,7 +58,7 @@ internal class Program
             Console.WriteLine("FAILED: Decoded data does not match original.");
             return 1;
         }
-            
+
         Console.WriteLine("Success.");
         return 0;
     }

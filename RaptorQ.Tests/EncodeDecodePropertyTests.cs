@@ -10,7 +10,6 @@ public sealed class EncodeDecodePropertyTests
     {
         var layout = new FountainHeaderLayout(
             version: 1,
-            includeObjectId: true,
             includeOtiId: true,
             includeSequence: true,
             fpiIsRfc32: true,
@@ -96,7 +95,6 @@ public sealed class EncodeDecodePropertyTests
     {
         var layout = new FountainHeaderLayout(
             version: 1,
-            includeObjectId: true,
             includeOtiId: true,
             includeSequence: true,
             fpiIsRfc32: true,

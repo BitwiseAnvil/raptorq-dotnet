@@ -7,7 +7,7 @@ public sealed class HeaderConformanceTests
     [Fact]
     public void EncoderHeader_ContainsExpectedMetadata()
     {
-        var layout = new FountainHeaderLayout(version: 3, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
+        var layout = new FountainHeaderLayout(version: 3, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
         var encoderOptions = new FountainOptions(
             maxObjectBytes: MaxObjectBytes,
             packetSize: 256,
@@ -60,7 +60,7 @@ public sealed class HeaderConformanceTests
     [Fact]
     public void EncoderHeader_SubsequentPacketZeroesInlineOti()
     {
-        var layout = new FountainHeaderLayout(version: 1, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
+        var layout = new FountainHeaderLayout(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
         var encoderOptions = new FountainOptions(
             maxObjectBytes: MaxObjectBytes,
             packetSize: 256,
@@ -107,7 +107,7 @@ public sealed class HeaderConformanceTests
     [Fact]
     public void DecoderHeader_ParsesInlineOtiAndFlags()
     {
-        var layout = new FountainHeaderLayout(version: 1, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
+        var layout = new FountainHeaderLayout(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
         var encoderOptions = new FountainOptions(
             maxObjectBytes: MaxObjectBytes,
             packetSize: 192,
@@ -161,7 +161,7 @@ public sealed class HeaderConformanceTests
     [Fact]
     public void DecoderHeader_WrongVersionRejected()
     {
-        var layout = new FountainHeaderLayout(version: 2, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
+        var layout = new FountainHeaderLayout(version: 2, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
         var encoderOptions = new FountainOptions(
             maxObjectBytes: MaxObjectBytes,
             packetSize: 160,

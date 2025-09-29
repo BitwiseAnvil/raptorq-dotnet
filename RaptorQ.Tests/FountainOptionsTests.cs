@@ -8,7 +8,6 @@ public sealed class FountainOptionsTests
         var fountain = new RaptorQ_Version1();
         var layout = new FountainHeaderLayout(
             version: 1,
-            includeObjectId: true,
             includeOtiId: true,
             includeSequence: true,
             fpiIsRfc32: true,
@@ -56,7 +55,6 @@ public sealed class FountainOptionsTests
         var fountain = new RaptorQ_Version1();
         var layout = new FountainHeaderLayout(
             version: 1,
-            includeObjectId: true,
             includeOtiId: true,
             includeSequence: true,
             fpiIsRfc32: true,

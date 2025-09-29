@@ -260,10 +260,8 @@ public partial class RaptorQ_Version1 : IFountain
             dst[idx++] = layout.Version;
             dst[idx++] = (byte)flags;
 
-            if (layout.IncludeObjectId)
-            {
-                WriteBE32(dst.Slice(idx), objectId); idx += 4;
-            }
+            WriteBE32(dst.Slice(idx), objectId); idx += 4;
+
             if (layout.IncludeOtiId)
             {
                 WriteBE32(dst.Slice(idx), otiId); idx += 4;
@@ -457,7 +455,7 @@ public partial class RaptorQ_Version1 : IFountain
             uint objectId = 0;
             uint otiId = 0;
             uint sequence = 0;
-            if (_opt.HeaderLayout.IncludeObjectId) { objectId = ReadBE32(packet.Slice(idx)); idx += 4; }
+            objectId = ReadBE32(packet.Slice(idx)); idx += 4;
             if (_opt.HeaderLayout.IncludeOtiId) { otiId = ReadBE32(packet.Slice(idx)); idx += 4; }
             if (_opt.HeaderLayout.IncludeSequence) { sequence = ReadBE32(packet.Slice(idx)); idx += 4; }
 
@@ -2565,16 +2563,16 @@ public partial class RaptorQ_Version1 : IFountain
             // Scalar tail: unrolled 16/8/4/2/1
             for (; offset <= length - 16; offset += 16)
             {
-                Unsafe.Add(ref dstRef, (nint)(offset + 0 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 0 )), ref lowRef, ref highRef);
-                Unsafe.Add(ref dstRef, (nint)(offset + 1 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 1 )), ref lowRef, ref highRef);
-                Unsafe.Add(ref dstRef, (nint)(offset + 2 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 2 )), ref lowRef, ref highRef);
-                Unsafe.Add(ref dstRef, (nint)(offset + 3 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 3 )), ref lowRef, ref highRef);
-                Unsafe.Add(ref dstRef, (nint)(offset + 4 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 4 )), ref lowRef, ref highRef);
-                Unsafe.Add(ref dstRef, (nint)(offset + 5 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 5 )), ref lowRef, ref highRef);
-                Unsafe.Add(ref dstRef, (nint)(offset + 6 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 6 )), ref lowRef, ref highRef);
-                Unsafe.Add(ref dstRef, (nint)(offset + 7 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 7 )), ref lowRef, ref highRef);
-                Unsafe.Add(ref dstRef, (nint)(offset + 8 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 8 )), ref lowRef, ref highRef);
-                Unsafe.Add(ref dstRef, (nint)(offset + 9 )) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 9 )), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 0)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 0)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 1)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 1)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 2)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 2)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 3)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 3)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 4)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 4)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 5)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 5)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 6)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 6)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 7)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 7)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 8)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 8)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 9)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 9)), ref lowRef, ref highRef);
                 Unsafe.Add(ref dstRef, (nint)(offset + 10)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 10)), ref lowRef, ref highRef);
                 Unsafe.Add(ref dstRef, (nint)(offset + 11)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 11)), ref lowRef, ref highRef);
                 Unsafe.Add(ref dstRef, (nint)(offset + 12)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 12)), ref lowRef, ref highRef);
@@ -2693,22 +2691,22 @@ public partial class RaptorQ_Version1 : IFountain
             // Scalar tail: unrolled 16/8/4/2/1
             for (; offset <= length - 16; offset += 16)
             {
-                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)(offset + 0));  d0  = MultiplyScalar(d0,  ref lowRef, ref highRef);
-                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1));  d1  = MultiplyScalar(d1,  ref lowRef, ref highRef);
-                ref byte d2 = ref Unsafe.Add(ref dstRef, (nint)(offset + 2));  d2  = MultiplyScalar(d2,  ref lowRef, ref highRef);
-                ref byte d3 = ref Unsafe.Add(ref dstRef, (nint)(offset + 3));  d3  = MultiplyScalar(d3,  ref lowRef, ref highRef);
-                ref byte d4 = ref Unsafe.Add(ref dstRef, (nint)(offset + 4));  d4  = MultiplyScalar(d4,  ref lowRef, ref highRef);
-                ref byte d5 = ref Unsafe.Add(ref dstRef, (nint)(offset + 5));  d5  = MultiplyScalar(d5,  ref lowRef, ref highRef);
-                ref byte d6 = ref Unsafe.Add(ref dstRef, (nint)(offset + 6));  d6  = MultiplyScalar(d6,  ref lowRef, ref highRef);
-                ref byte d7 = ref Unsafe.Add(ref dstRef, (nint)(offset + 7));  d7  = MultiplyScalar(d7,  ref lowRef, ref highRef);
-                ref byte d8 = ref Unsafe.Add(ref dstRef, (nint)(offset + 8));  d8  = MultiplyScalar(d8,  ref lowRef, ref highRef);
-                ref byte d9 = ref Unsafe.Add(ref dstRef, (nint)(offset + 9));  d9  = MultiplyScalar(d9,  ref lowRef, ref highRef);
-                ref byte dA = ref Unsafe.Add(ref dstRef, (nint)(offset + 10)); dA  = MultiplyScalar(dA,  ref lowRef, ref highRef);
-                ref byte dB = ref Unsafe.Add(ref dstRef, (nint)(offset + 11)); dB  = MultiplyScalar(dB,  ref lowRef, ref highRef);
-                ref byte dC = ref Unsafe.Add(ref dstRef, (nint)(offset + 12)); dC  = MultiplyScalar(dC,  ref lowRef, ref highRef);
-                ref byte dD = ref Unsafe.Add(ref dstRef, (nint)(offset + 13)); dD  = MultiplyScalar(dD,  ref lowRef, ref highRef);
-                ref byte dE = ref Unsafe.Add(ref dstRef, (nint)(offset + 14)); dE  = MultiplyScalar(dE,  ref lowRef, ref highRef);
-                ref byte dF = ref Unsafe.Add(ref dstRef, (nint)(offset + 15)); dF  = MultiplyScalar(dF,  ref lowRef, ref highRef);
+                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)(offset + 0)); d0 = MultiplyScalar(d0, ref lowRef, ref highRef);
+                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1)); d1 = MultiplyScalar(d1, ref lowRef, ref highRef);
+                ref byte d2 = ref Unsafe.Add(ref dstRef, (nint)(offset + 2)); d2 = MultiplyScalar(d2, ref lowRef, ref highRef);
+                ref byte d3 = ref Unsafe.Add(ref dstRef, (nint)(offset + 3)); d3 = MultiplyScalar(d3, ref lowRef, ref highRef);
+                ref byte d4 = ref Unsafe.Add(ref dstRef, (nint)(offset + 4)); d4 = MultiplyScalar(d4, ref lowRef, ref highRef);
+                ref byte d5 = ref Unsafe.Add(ref dstRef, (nint)(offset + 5)); d5 = MultiplyScalar(d5, ref lowRef, ref highRef);
+                ref byte d6 = ref Unsafe.Add(ref dstRef, (nint)(offset + 6)); d6 = MultiplyScalar(d6, ref lowRef, ref highRef);
+                ref byte d7 = ref Unsafe.Add(ref dstRef, (nint)(offset + 7)); d7 = MultiplyScalar(d7, ref lowRef, ref highRef);
+                ref byte d8 = ref Unsafe.Add(ref dstRef, (nint)(offset + 8)); d8 = MultiplyScalar(d8, ref lowRef, ref highRef);
+                ref byte d9 = ref Unsafe.Add(ref dstRef, (nint)(offset + 9)); d9 = MultiplyScalar(d9, ref lowRef, ref highRef);
+                ref byte dA = ref Unsafe.Add(ref dstRef, (nint)(offset + 10)); dA = MultiplyScalar(dA, ref lowRef, ref highRef);
+                ref byte dB = ref Unsafe.Add(ref dstRef, (nint)(offset + 11)); dB = MultiplyScalar(dB, ref lowRef, ref highRef);
+                ref byte dC = ref Unsafe.Add(ref dstRef, (nint)(offset + 12)); dC = MultiplyScalar(dC, ref lowRef, ref highRef);
+                ref byte dD = ref Unsafe.Add(ref dstRef, (nint)(offset + 13)); dD = MultiplyScalar(dD, ref lowRef, ref highRef);
+                ref byte dE = ref Unsafe.Add(ref dstRef, (nint)(offset + 14)); dE = MultiplyScalar(dE, ref lowRef, ref highRef);
+                ref byte dF = ref Unsafe.Add(ref dstRef, (nint)(offset + 15)); dF = MultiplyScalar(dF, ref lowRef, ref highRef);
             }
 
             for (; offset <= length - 8; offset += 8)
@@ -2733,8 +2731,8 @@ public partial class RaptorQ_Version1 : IFountain
 
             if (offset <= length - 2)
             {
-                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)offset);       d0 = MultiplyScalar(d0, ref lowRef, ref highRef);
-                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1));  d1 = MultiplyScalar(d1, ref lowRef, ref highRef);
+                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)offset); d0 = MultiplyScalar(d0, ref lowRef, ref highRef);
+                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1)); d1 = MultiplyScalar(d1, ref lowRef, ref highRef);
                 offset += 2;
             }
 
@@ -2873,3 +2871,4 @@ public partial class RaptorQ_Version1 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
+

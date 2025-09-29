@@ -34,7 +34,7 @@ internal sealed class TestVectorVerifierApp
     private readonly byte[] _objectBytes;
     private readonly IReadOnlyList<string> _vectorFiles;
     private readonly RaptorQ_Version1 _fountain = new();
-    private readonly FountainHeaderLayout _layout = new(version: 1, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
+    private readonly FountainHeaderLayout _layout = new(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
 
     public TestVectorVerifierApp()
     {
@@ -265,12 +265,12 @@ internal sealed class TestVectorVerifierApp
                         int mismatchOffset = FindMismatch(expectedPayload, actualPayload);
                         byte expectedByte = mismatchOffset < expectedPayload.Length ? expectedPayload[mismatchOffset] : (byte)0;
                         byte actualByte = mismatchOffset < actualPayload.Length ? actualPayload[mismatchOffset] : (byte)0;
-                    Console.Error.WriteLine(FormattableString.Invariant($"    Expected payload: {ToHexString(expectedPayload)}"));
-                    Console.Error.WriteLine(FormattableString.Invariant($"    Actual payload  : {ToHexString(actualPayload)}"));
-                    DumpMismatchDebug(encoder, descriptor, entry.Esi, header.SymbolSize, expectedPayload, actualPayload);
-                    Fail(FormattableString.Invariant($"Payload mismatch at ESI {entry.Esi}, byte {mismatchOffset}: expected 0x{expectedByte:X2}, actual 0x{actualByte:X2} (file {path})."));
-                    break;
-                }
+                        Console.Error.WriteLine(FormattableString.Invariant($"    Expected payload: {ToHexString(expectedPayload)}"));
+                        Console.Error.WriteLine(FormattableString.Invariant($"    Actual payload  : {ToHexString(actualPayload)}"));
+                        DumpMismatchDebug(encoder, descriptor, entry.Esi, header.SymbolSize, expectedPayload, actualPayload);
+                        Fail(FormattableString.Invariant($"Payload mismatch at ESI {entry.Esi}, byte {mismatchOffset}: expected 0x{expectedByte:X2}, actual 0x{actualByte:X2} (file {path})."));
+                        break;
+                    }
 
                     expectedSequence++;
                     expectedEsi++;
@@ -516,16 +516,13 @@ internal sealed class TestVectorVerifierApp
             return false;
         }
 
-        if (_layout.IncludeObjectId)
+        uint objectId = ReadUInt32(header.Slice(offset, 4));
+        if (objectId != info.ObjectId)
         {
-            uint objectId = ReadUInt32(header.Slice(offset, 4));
-            if (objectId != info.ObjectId)
-            {
-                error = FormattableString.Invariant($"ObjectId mismatch: header=0x{objectId:X8}, info=0x{info.ObjectId:X8}.");
-                return false;
-            }
-            offset += 4;
+            error = FormattableString.Invariant($"ObjectId mismatch: header=0x{objectId:X8}, info=0x{info.ObjectId:X8}.");
+            return false;
         }
+        offset += 4;
 
         if (_layout.IncludeOtiId)
         {

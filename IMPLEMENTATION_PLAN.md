@@ -91,7 +91,7 @@
 ```csharp
 var sizes = new[]{64*1024,128*1024,256*1024,512*1024,1024*1024};
 const int PacketSize = 1280;
-var layout = new FountainHeaderLayout(version:1, includeObjectId:true, includeOtiId:true, includeSequence:true, fpiIsRfc32:true, otiInlineBytes:8);
+var layout = new FountainHeaderLayout(version:1, includeOtiId:true, includeSequence:true, fpiIsRfc32:true, otiInlineBytes:8);
 var encOpt = new FountainOptions(maxObjectBytes: MaxObjectBytes, packetSize: PacketSize, layout, emitOtiInBand:true, otiRepeatCount:1, deterministicSchedule:true, randomSeed:0x1234UL, requireOtiOutOfBand:false);
 var decOpt = new FountainOptions(maxObjectBytes: MaxObjectBytes, packetSize: PacketSize, layout, emitOtiInBand:true, otiRepeatCount:1, deterministicSchedule:true, randomSeed:0x1234UL, requireOtiOutOfBand:false);
 foreach (var engine in new IFountain[]{ new RaptorQ_Version1(), new RaptorQ_Version2() })

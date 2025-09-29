@@ -119,7 +119,6 @@ public sealed class InitializationGuardTests
     {
         return new FountainHeaderLayout(
             version: 1,
-            includeObjectId: true,
             includeOtiId: true,
             includeSequence: true,
             fpiIsRfc32: true,

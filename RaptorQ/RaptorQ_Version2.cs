@@ -249,10 +249,8 @@ public partial class RaptorQ_Version2 : IFountain
             dst[idx++] = layout.Version;
             dst[idx++] = (byte)flags;
 
-            if (layout.IncludeObjectId)
-            {
-                WriteBE32(dst.Slice(idx), objectId); idx += 4;
-            }
+            WriteBE32(dst.Slice(idx), objectId); idx += 4;
+
             if (layout.IncludeOtiId)
             {
                 WriteBE32(dst.Slice(idx), otiId); idx += 4;
@@ -445,7 +443,7 @@ public partial class RaptorQ_Version2 : IFountain
             uint objectId = 0;
             uint otiId = 0;
             uint sequence = 0;
-            if (_opt.HeaderLayout.IncludeObjectId) { objectId = ReadBE32(packet.Slice(idx)); idx += 4; }
+            objectId = ReadBE32(packet.Slice(idx)); idx += 4;
             if (_opt.HeaderLayout.IncludeOtiId) { otiId = ReadBE32(packet.Slice(idx)); idx += 4; }
             if (_opt.HeaderLayout.IncludeSequence) { sequence = ReadBE32(packet.Slice(idx)); idx += 4; }
 

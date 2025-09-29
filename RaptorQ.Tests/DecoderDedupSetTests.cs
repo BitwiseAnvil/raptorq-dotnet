@@ -6,7 +6,6 @@ public sealed class DecoderDedupSetTests
 {
     private static FountainHeaderLayout CreateLayout() => new(
         version: 1,
-        includeObjectId: true,
         includeOtiId: true,
         includeSequence: true,
         fpiIsRfc32: true,

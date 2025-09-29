@@ -215,17 +215,15 @@ public readonly struct FountainPacketInfo
 public readonly struct FountainHeaderLayout
 {
     public readonly byte Version;
-    public readonly bool IncludeObjectId;     // +4 bytes
     public readonly bool IncludeOtiId;        // +4 bytes
     public readonly bool IncludeSequence;     // +4 bytes
     public readonly bool FpiIsRfc32;          // If true, include 4-byte FEC Payload ID (SBN:8, ESI:24)
     public readonly int OtiInlineBytes;       // Reserved OTI area replicated on all packets (0, 8, 12, ...)
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public FountainHeaderLayout(byte version = 1, bool includeObjectId = true, bool includeOtiId = true, bool includeSequence = true, bool fpiIsRfc32 = true, int otiInlineBytes = 0)
+    public FountainHeaderLayout(byte version = 1, bool includeOtiId = true, bool includeSequence = true, bool fpiIsRfc32 = true, int otiInlineBytes = 0)
     {
         Version = version;
-        IncludeObjectId = includeObjectId;
         IncludeOtiId = includeOtiId;
         IncludeSequence = includeSequence;
         FpiIsRfc32 = fpiIsRfc32;
@@ -240,7 +238,6 @@ public readonly struct FountainHeaderLayout
             int n = 0;
             n += 1; // Version
             n += 1; // Flags
-            if (IncludeObjectId) n += 4;
             if (IncludeOtiId) n += 4;
             if (IncludeSequence) n += 4;
             if (FpiIsRfc32) n += 4; // FEC Payload ID

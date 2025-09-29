@@ -108,7 +108,7 @@ namespace RaptorQ.Runner
                 return false;
             }
 
-            var layout = new FountainHeaderLayout(version: 1, includeObjectId: true, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
+            var layout = new FountainHeaderLayout(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
             int headerBytes = layout.FixedHeaderBytes;
             int symbolSize = options.PacketSize - headerBytes;
             if (symbolSize <= 0)
