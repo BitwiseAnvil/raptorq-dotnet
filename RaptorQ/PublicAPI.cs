@@ -28,7 +28,6 @@ public interface IFountainEncoder
     FountainDescriptor BeginObject(uint objectId, ReadOnlySpan<byte> objectBytes, FountainDescriptor? requested = null);
     bool TryWriteNextPacket(Span<byte> destination, out FountainPacketInfo info);
     FountainOptions Options { get; }
-    int MaxObjectBytes { get; }
 }
 
 public interface IFountainDecoder
@@ -41,7 +40,6 @@ public interface IFountainDecoder
     void Reset();
     DecodeProgress Progress { get; }
     FountainOptions Options { get; }
-    int MaxObjectBytes { get; }
     bool IsComplete { get; }
 }
 

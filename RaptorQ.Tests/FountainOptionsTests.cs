@@ -33,7 +33,7 @@ public sealed class FountainOptionsTests
 
         var encoderA1 = Assert.IsType<RaptorQ_Version1.FountainEncoderV1>(fountain.RentEncoder(in optionsA));
         Assert.Equal(optionsA, encoderA1.Options);
-        Assert.Equal(maxObjectBytes, encoderA1.MaxObjectBytes);
+        Assert.Equal(maxObjectBytes, encoderA1.Options.MaxObjectBytes);
 
         fountain.ReturnEncoder(encoderA1);
 
@@ -81,7 +81,7 @@ public sealed class FountainOptionsTests
 
         var decoderA1 = Assert.IsType<RaptorQ_Version1.FountainDecoderV1>(fountain.RentDecoder(in optionsA));
         Assert.Equal(optionsA, decoderA1.Options);
-        Assert.Equal(maxObjectBytes, decoderA1.MaxObjectBytes);
+        Assert.Equal(maxObjectBytes, decoderA1.Options.MaxObjectBytes);
         decoderA1.Reset();
         fountain.ReturnDecoder(decoderA1);
 

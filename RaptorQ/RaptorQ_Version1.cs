@@ -123,7 +123,6 @@ public partial class RaptorQ_Version1 : IFountain
         }
 
         public FountainOptions Options => _opt;
-        public int MaxObjectBytes => _maxObjectBytes;
 
         public void Initialize(in FountainOptions options)
         {
@@ -355,7 +354,6 @@ public partial class RaptorQ_Version1 : IFountain
         }
 
         public FountainOptions Options => _opt;
-        public int MaxObjectBytes => _maxObjectBytes;
 
         public void Initialize(in FountainOptions options)
         {
