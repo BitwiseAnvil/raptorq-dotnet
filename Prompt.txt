@@ -33,7 +33,7 @@ Use Vector512<T> or if less than 512 bytes remaining use Vector256<T> or if less
 Only respond with download links.
 
 
-----------------------------------------
+-------------------------------------------------------------------------------
 
 Please read and understand my documents: "AGENTS.md", "IMPLEMENTATION_PLAN.md", "IMPLEMENTATION_CHECKLIST.md", "README.md" and "Rfc6330 with errata 5548.txt" and "Docs/TestVector_Instructions.txt"
 
@@ -45,3 +45,23 @@ Please make improvements as needed, keep a log of any changes you make at the bo
 
 Please continue iterating until you are able to mark something as complete on the checklist or until all items are checked.
 If everyhing is checked stop and say that we are complete and nothing else if left to do.
+
+
+-------------------------------------------------------------------------------
+
+Using all available information, please create new updated "README.md", "AGENTS.md", "IMPLEMENTATION_PLAN.md", and "IMPLEMENTATION_CHECKLIST.md" and provide download links for each.
+
+Please only respond with new updated "README.md", "AGENTS.md", "IMPLEMENTATION_PLAN.md", and "IMPLEMENTATION_CHECKLIST.md" files as download links.  The files should be updated all the information below, including anything from RFC 6330.
+
+The plan must include proposed changes to greatly improve the performance of the encoding and decoding repair symbols for RaptorQ_Version1.
+
+
+I ran a profiler on Example Program.cs and below are the results of the findings:
+
+The performance of your SolveLinearSystem method is impacted by several factors that are common in matrix operations and linear algebra routines. The method is already using aggressive inlining and optimization hints, and it leverages spans to minimize allocations. However, the core bottleneck is likely the forward elimination and back substitution phases, which involve nested loops and repeated memory access patterns. These can be slow if the matrix is large or if the sparsity is not exploited efficiently. The use of workspace spans and permutation arrays is necessary, but you should ensure that these are not larger than needed and that no redundant data is being stored or copied. Additionally, the method uses both dense and sparse kernel operations, but the decision logic for when to use each could be further tuned based on actual data characteristics. If your matrix is often sparse, focusing on optimizing the sparse path and minimizing unnecessary dense operations could help. The SIMD operations are beneficial, but you should verify that they are being used in the most performance-critical sections and that the data layout is optimal for vectorization. Finally, consider whether the extraction of non-zero columns and the permutation logic could be streamlined or cached to avoid repeated work.
+Regarding the parent Program.Main method, the main performance impact comes from the loop that simulates packet loss and decodes packets. The random dropping of packets and repeated calls to TryWriteNextPacket and decoder.Ingest are necessary for the simulation, but you should ensure that the random number generation and packet handling are not introducing unnecessary overhead. The use of Stopwatch for timing is appropriate, and the cleanup logic is sound. There are no obvious redundant data structures or unnecessary enumerable calls in this method, and the data is already being handled efficiently with spans and byte arrays.
+Optimize RaptorQ.RaptorQ_Version1.SolveLinearSystem(System.Span<byte>, System.Span<byte>, int, ref RaptorQ.RaptorQParameterSet, System.Span<byte>, System.Span<int>):
+-	Tune Sparse/Dense Kernel Selection: Refine the logic for choosing between sparse and dense kernel operations to better match the actual matrix characteristics and avoid unnecessary dense processing.
+-	Minimize Redundant Memory Access: Review and streamline the extraction of non-zero columns and permutation logic to reduce repeated work and improve cache locality.
+-	Optimize SIMD Usage: Ensure that SIMD operations are applied to the most performance-critical sections and that the data layout is optimal for vectorization.
+No optimizations are needed for Program.Main(System.String[]).
