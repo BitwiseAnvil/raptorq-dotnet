@@ -25,7 +25,9 @@ internal class Program
                 encoder = fountain.RentEncoder(in options);
                 decoder = fountain.RentDecoder(in options);
 
+
                 Stopwatch sw = Stopwatch.StartNew();
+
                 FountainDescriptor descriptor = encoder.BeginObject(1u, data);
                 sw.Stop();
                 Console.WriteLine($"Encoder initialized in {sw.Elapsed.TotalMilliseconds:0.00} ms.");
@@ -43,9 +45,14 @@ internal class Program
                     if (!encoder.TryWriteNextPacket(packet, out _))
                         throw new InvalidOperationException("Encoder stopped unexpectedly.");
                     sent++;
-                    received++;
+
+                    //randomly drop 1% of packets to simulate loss
+                    if (Random.Shared.NextDouble() <= 0.01)
+                        continue;
 
                     DecodeAccept accept = decoder.Ingest(packet, out _);
+                    received++;
+
                     if (accept == DecodeAccept.Completed)
                         break;
                     if (accept != DecodeAccept.Accepted && accept != DecodeAccept.Duplicate)
@@ -58,6 +65,9 @@ internal class Program
 
                 stopwatch.Stop();
                 Console.WriteLine($"Decoding completed in {stopwatch.Elapsed.TotalMilliseconds:0.00} ms, {received} packets received, {sent} packets sent.");
+                //display results in thoughput in Mbps
+                double mbps = (data.Length * 8) / (stopwatch.Elapsed.TotalSeconds * 1_000_000);
+                Console.WriteLine($"Throughput: {mbps:0.00} Mbps");
 
                 bool ok = decoder.GetObjectSpan().SequenceEqual(data);
 

@@ -110,10 +110,10 @@ public partial class RaptorQ_Version1 : IFountain
         private int _maxSourceSymbols;
 
         // Preallocated work buffers sized for max F
-        private byte[] _matrix = Array.Empty<byte>();            // L_max * L_max
-        private byte[] _rhs = Array.Empty<byte>();               // L_max * T
-        private byte[] _intermediate = Array.Empty<byte>();      // L_max * T
-        private int[] _workspace = Array.Empty<int>();           // 2 * L_max
+        private byte[] _matrix = Array.Empty<byte>();            // L_max * L_max (scratch)
+        private byte[] _rhs = Array.Empty<byte>();               // L_max * T     (scratch)
+        private byte[] _intermediate = Array.Empty<byte>();      // L_max * T     (output)
+        private int[] _workspace = Array.Empty<int>();           // 2 * L_max     (perm + temp)
         private byte[] _sourceStaging = Array.Empty<byte>();     // K_max * T
 
         // Current object
@@ -127,6 +127,9 @@ public partial class RaptorQ_Version1 : IFountain
         private uint _sequence;
         private uint _nextEsi; // 24-bit
         private int _sentCount; // for OTI repeat
+
+        // Lazy compute
+        private bool _haveIntermediateComputed;
 
         public FountainEncoderV1()
         {
@@ -144,6 +147,7 @@ public partial class RaptorQ_Version1 : IFountain
             _headerBytes = checked(options.HeaderLayout.FixedHeaderBytes + 4); // ObjectId always present
             if (_headerBytes >= _packetSize) throw new ArgumentException("PacketSize too small for header + ObjectId.", nameof(options));
             _T = _packetSize - _headerBytes;
+
             // Build both GF tables once (64 KiB table + nibble LUTs).
             EnsureGaloisLookupCaches();
 
@@ -153,7 +157,6 @@ public partial class RaptorQ_Version1 : IFountain
             if (K_max < 2) K_max = 2;
             var psMax = new RaptorQParameterSet(K_max);
             int L_max = psMax.L;
-            int KPrime_max = psMax.KPrime;
 
             _matrix = new byte[checked(L_max * L_max)];
             _rhs = new byte[checked(L_max * _T)];
@@ -196,12 +199,8 @@ public partial class RaptorQ_Version1 : IFountain
                 Simd.Copy(src[..objectBytes.Length], objectBytes);
             }
 
-            // Compute intermediate symbols once
-            var matrix = new Span<byte>(_matrix, 0, _L * _L);
-            var rhs = new Span<byte>(_rhs, 0, _L * _T);
-            var interm = new Span<byte>(_intermediate, 0, _L * _T);
-            var ws = new Span<int>(_workspace, 0, _L * 2);
-            ComputeIntermediateSymbols(src, _T, in _ps, matrix, rhs, interm, ws);
+            // Do NOT compute intermediate here: lazy (first repair).
+            _haveIntermediateComputed = false;
 
             // Descriptor and OTI ID
             byte Z = 1;
@@ -220,6 +219,21 @@ public partial class RaptorQ_Version1 : IFountain
             return _desc;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void EnsureIntermediateComputed()
+        {
+            if (_haveIntermediateComputed) return;
+
+            var matrix = new Span<byte>(_matrix, 0, _L * _L);
+            var rhs = new Span<byte>(_rhs, 0, _L * _T);
+            var interm = new Span<byte>(_intermediate, 0, _L * _T);
+            var ws = new Span<int>(_workspace, 0, _L * 2);
+
+            ComputeIntermediateSymbols(new ReadOnlySpan<byte>(_sourceStaging, 0, _K * _T), _T, in _ps, matrix, rhs, interm, ws);
+
+            _haveIntermediateComputed = true;
+        }
+
         public bool TryWriteNextPacket(Span<byte> destination, out FountainPacketInfo info)
         {
             if (destination.Length != _packetSize) throw new ArgumentOutOfRangeException(nameof(destination), "destination length must equal PacketSize");
@@ -229,7 +243,9 @@ public partial class RaptorQ_Version1 : IFountain
             bool includeOtiThisPacket = _opt.EmitOtiInBand && _opt.HeaderLayout.OtiInlineBytes >= 8 && _sentCount < _opt.OtiRepeatCount;
             var flags = FountainHeaderFlags.None;
             if (includeOtiThisPacket) flags |= FountainHeaderFlags.OtiInBand;
-            if (_desc.Systematic && _nextEsi < (uint)_K) flags |= FountainHeaderFlags.Systematic;
+
+            bool emitSystematic = _desc.Systematic && _nextEsi < (uint)_K;
+            if (emitSystematic) flags |= FountainHeaderFlags.Systematic;
 
             // Header
             var headerSpan = destination.Slice(0, _headerBytes);
@@ -237,10 +253,21 @@ public partial class RaptorQ_Version1 : IFountain
 
             // Payload (T bytes)
             var payload = destination.Slice(_headerBytes, _T);
-            // Generate symbol for ESI (pass raw ESI; API translates internally)
             int esiInt = (int)(_nextEsi & 0xFFFFFFu);
-            GenerateEncodingSymbol(
-                new ReadOnlySpan<byte>(_intermediate, 0, _L * _T), _T, in _ps, esiInt, payload);
+
+            if (emitSystematic)
+            {
+                // Just copy from staged source
+                var src = new ReadOnlySpan<byte>(_sourceStaging, (int)_nextEsi * _T, _T);
+                Simd.Copy(payload, src);
+            }
+            else
+            {
+                // Need intermediate symbols for repairs (or non-systematic mode)
+                EnsureIntermediateComputed();
+                GenerateEncodingSymbol(
+                    new ReadOnlySpan<byte>(_intermediate, 0, _L * _T), _T, in _ps, esiInt, payload);
+            }
 
             info = new FountainPacketInfo(_objectId, 0, _nextEsi & 0xFFFFFFu, flags, _sequence);
 
@@ -338,13 +365,18 @@ public partial class RaptorQ_Version1 : IFountain
         private bool _haveDescriptor;
         private RaptorQParameterSet _ps;
         private int _K, _KPrime, _L;
+        private int _rowBase; // S+H cached
         private bool _complete;
 
         // Work buffers (preallocated for max object length)
-        private byte[] _matrix = Array.Empty<byte>();            // L_max * L_max
-        private byte[] _rhs = Array.Empty<byte>();               // L_max * T
-        private byte[] _intermediate = Array.Empty<byte>();      // L_max * T
-        private int[] _workspace = Array.Empty<int>();           // 2 * L_max
+        private byte[] _matrix = Array.Empty<byte>();            // L_max * L_max (scratch for solving)
+        private byte[] _rhs = Array.Empty<byte>();               // L_max * T     (scratch for solving)
+        private byte[] _intermediate = Array.Empty<byte>();      // L_max * T     (output)
+        private int[] _workspace = Array.Empty<int>();           // 2 * L_max     (perm + temp)
+
+        // NEW: stable "base" copies we incrementally maintain per object
+        private byte[] _matrixBase = Array.Empty<byte>();        // L_max * L_max (LDPC+HDPC + current encoding rows)
+        private byte[] _rhsBase = Array.Empty<byte>();           // L_max * T     (prefix zeros + received symbols)
 
         private byte[] _recvSymbols = Array.Empty<byte>();       // K'_max * T
         private int[] _recvIds = Array.Empty<int>();             // K'_max internal ids
@@ -352,11 +384,20 @@ public partial class RaptorQ_Version1 : IFountain
         private int _replaceBase;
         private int _nextReplaceIndex;
 
+        // Solve attempt gating (avoid heavy solves on every packet under loss)
+        private int _solveRetryStride;           // attempt every N replacements after the first full set
+        private int _replaceSinceLastSolve;
+        private bool _triedInitialSolve;
+
         private int[] _esiSet = Array.Empty<int>();              // open-addressing set for dedup (stores ESI 24-bit)
         private int _esiMask;                                    // length-1 (power of two minus one)
 
         private byte[] _decodedObject = Array.Empty<byte>();     // maxObjectBytes
         private int _decodedLength;
+
+        // Fast-path for systematic no-loss: bitset and counter
+        private ulong[] _sysBitmap = Array.Empty<ulong>();       // (K_max + 63) / 64
+        private int _sysUniqueCount;
 
         public FountainDecoderV1()
         {
@@ -374,6 +415,7 @@ public partial class RaptorQ_Version1 : IFountain
             _headerBytes = checked(options.HeaderLayout.FixedHeaderBytes + 4); // ObjectId always present
             if (_headerBytes >= _packetSize) throw new ArgumentException("PacketSize too small for header + ObjectId.", nameof(options));
             _T = _packetSize - _headerBytes;
+
             // Build both GF tables once (64 KiB table + nibble LUTs).
             EnsureGaloisLookupCaches();
 
@@ -386,10 +428,16 @@ public partial class RaptorQ_Version1 : IFountain
             int KPrime_max = psMax.KPrime;
             _maxKPrime = KPrime_max;
 
+            // Scratch (solve) areas
             _matrix = new byte[checked(L_max * L_max)];
             _rhs = new byte[checked(L_max * _T)];
             _intermediate = new byte[checked(L_max * _T)];
             _workspace = new int[checked(L_max * 2)];
+
+            // Bases we maintain incrementally across ingest
+            _matrixBase = new byte[checked(L_max * L_max)];
+            _rhsBase = new byte[checked(L_max * _T)];
+
             _recvSymbols = new byte[checked((int)((long)KPrime_max * _T))];
             _recvIds = new int[KPrime_max];
 
@@ -401,6 +449,9 @@ public partial class RaptorQ_Version1 : IFountain
 
             int decodedCapacity = checked((int)((long)K_max * _T));
             _decodedObject = new byte[decodedCapacity];
+
+            // Systematic fast-path bitset (preallocated; cleared on Reset/BeginObject)
+            _sysBitmap = new ulong[((K_max + 63) >> 6)];
 
             _maxObjectBytes = maxObjectBytes;
             _maxSourceSymbols = K_max;
@@ -434,10 +485,28 @@ public partial class RaptorQ_Version1 : IFountain
                 throw new ArgumentOutOfRangeException(nameof(descriptor), "Descriptor exceeds decoder capacity.");
             }
             _L = _ps.L;
+            _rowBase = _ps.S + _ps.H;
             _haveDescriptor = true;
             _replaceBase = _K < _KPrime ? _K : 0;
             if (_replaceBase >= _KPrime) _replaceBase = 0;
             _nextReplaceIndex = _replaceBase;
+
+            // Initialize bases for this object: LDPC+HDPC prefix; zero RHS.
+            var baseM = new Span<byte>(_matrixBase, 0, _L * _L);
+            Simd.Clear(baseM);
+            PopulateLdpcRows(baseM, in _ps);
+            PopulateHdpcRows(baseM, in _ps);
+            var baseR = new Span<byte>(_rhsBase, 0, _L * _T);
+            Simd.Clear(baseR);
+
+            // Solve gating: attempt immediately when we first reach K′, then every few replacements.
+            _triedInitialSolve = false;
+            _replaceSinceLastSolve = 0;
+            _solveRetryStride = _KPrime <= 128 ? 4 : (_KPrime <= 512 ? 8 : 16);
+
+            // Clear systematic fast-path state
+            Array.Clear(_sysBitmap, 0, _sysBitmap.Length);
+            _sysUniqueCount = 0;
         }
 
         public DecodeAccept Ingest(ReadOnlySpan<byte> packet, out FountainPacketInfo info)
@@ -498,9 +567,7 @@ public partial class RaptorQ_Version1 : IFountain
             }
             else
             {
-                // Can't proceed without OTI if out-of-band required
                 if (_opt.RequireOtiOutOfBand) return DecodeAccept.IgnoredBadHeader;
-                // If still no descriptor (missing inline OTI), ignore until it arrives
                 return DecodeAccept.IgnoredBadHeader;
             }
 
@@ -511,24 +578,45 @@ public partial class RaptorQ_Version1 : IFountain
             uint uesi = (uint)(esi & 0xFFFFFF);
             if (!InsertEsi((int)uesi)) return DecodeAccept.Duplicate;
 
-            // Accept symbol if we still need more for a solve attempt
+            ReadOnlySpan<byte> payload = packet.Slice(_headerBytes, _T);
+
+            // ===== Systematic no-loss fast-path =====
+            if ((flags & FountainHeaderFlags.Systematic) != 0)
+            {
+                if (TryAcceptSystematic(esi, payload))
+                {
+                    if (_complete)
+                        return DecodeAccept.Completed; // finished with zero matrix work
+                }
+            }
+            // ========================================
+
+            // Accept symbol; keep K' symbols in a working set
             bool attemptSolve = false;
             int symbolId = TranslateEncodingSymbolId(in _ps, esi);
-            ReadOnlySpan<byte> payload = packet.Slice(_headerBytes, _T);
 
             if (_recvCount < _KPrime)
             {
-                // Copy payload into contiguous buffer
-                var dstSym = new Span<byte>(_recvSymbols, _recvCount * _T, _T);
+                int idxInSet = _recvCount;
+
+                var dstSym = new Span<byte>(_recvSymbols, idxInSet * _T, _T);
                 Simd.Copy(dstSym, payload);
-                _recvIds[_recvCount] = symbolId;
+                _recvIds[idxInSet] = symbolId;
                 _recvCount++;
+
+                // Update bases (matrix+rhs) for the new row
+                int absRow = _rowBase + idxInSet;
+                var rowSpan = new Span<byte>(_matrixBase, absRow * _L, _L);
+                Simd.Clear(rowSpan);
+                WriteEncodingRow(new Span<byte>(_matrixBase, 0, _L * _L), _L, absRow, in _ps, symbolId);
+
+                Simd.Copy(new Span<byte>(_rhsBase, absRow * _T, _T), payload);
 
                 if (_recvCount == _KPrime)
                 {
-                    if (_replaceBase >= _KPrime) _replaceBase = 0;
-                    _nextReplaceIndex = _replaceBase;
-                    attemptSolve = true;
+                    attemptSolve = true; // first full set — try immediately
+                    _triedInitialSolve = true;
+                    _replaceSinceLastSolve = 0;
                 }
             }
             else if (_KPrime > 0)
@@ -540,9 +628,18 @@ public partial class RaptorQ_Version1 : IFountain
                     _nextReplaceIndex = index;
                 }
 
+                // Replace in working set
                 var dstSym = new Span<byte>(_recvSymbols, index * _T, _T);
                 Simd.Copy(dstSym, payload);
                 _recvIds[index] = symbolId;
+
+                // Update bases (matrix+rhs) for replaced row
+                int absRow = _rowBase + index;
+                var rowSpan = new Span<byte>(_matrixBase, absRow * _L, _L);
+                Simd.Clear(rowSpan);
+                WriteEncodingRow(new Span<byte>(_matrixBase, 0, _L * _L), _L, absRow, in _ps, symbolId);
+
+                Simd.Copy(new Span<byte>(_rhsBase, absRow * _T, _T), payload);
 
                 int next = index + 1;
                 if (next >= _KPrime)
@@ -553,9 +650,18 @@ public partial class RaptorQ_Version1 : IFountain
                         next = 0;
                     }
                 }
-
                 _nextReplaceIndex = next;
-                attemptSolve = true;
+
+                // Gated attempts after first full set to avoid thrashing
+                if (_triedInitialSolve)
+                {
+                    _replaceSinceLastSolve++;
+                    if (_replaceSinceLastSolve >= _solveRetryStride)
+                    {
+                        attemptSolve = true;
+                        _replaceSinceLastSolve = 0;
+                    }
+                }
             }
 
             if (attemptSolve && TryDecode())
@@ -594,42 +700,71 @@ public partial class RaptorQ_Version1 : IFountain
             _nextReplaceIndex = 0;
             for (int i = 0; i < _esiSet.Length; i++) _esiSet[i] = -1;
             _decodedLength = 0;
+
+            if (_sysBitmap.Length != 0)
+            {
+                Array.Clear(_sysBitmap, 0, _sysBitmap.Length);
+            }
+            _sysUniqueCount = 0;
+
+            _triedInitialSolve = false;
+            _replaceSinceLastSolve = 0;
         }
 
         // -------------------------
         // Internal helpers
         // -------------------------
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryAcceptSystematic(int esi, ReadOnlySpan<byte> payload)
+        {
+            if (esi < 0 || esi >= _K) return false;
+
+            int word = esi >> 6;
+            ulong mask = 1UL << (esi & 63);
+            ulong old = _sysBitmap[word];
+            if ((old & mask) != 0) return false; // already have
+
+            _sysBitmap[word] = old | mask;
+
+            // copy directly into final object buffer
+            var dst = new Span<byte>(_decodedObject, esi * _T, _T);
+            Simd.Copy(dst, payload);
+
+            _sysUniqueCount++;
+            if (_sysUniqueCount == _K)
+            {
+                _decodedLength = checked((int)_desc.ObjectLength);
+                _complete = true;
+            }
+            return true;
+        }
+
         private bool TryDecode()
         {
-            Debug.Assert(_recvCount == _KPrime);
+            Debug.Assert(_recvCount >= _KPrime);
 
             int L = _L;
-            int rowStride = L;
+
+            // Copy bases into scratch and solve
             var matrix = new Span<byte>(_matrix, 0, L * L);
-            Simd.Clear(matrix);
-
-            // Build matrix: LDPC rows, HDPC rows, then encoding rows for the selected internal IDs
-            PopulateLdpcRows(matrix, in _ps);
-            PopulateHdpcRows(matrix, in _ps);
-
-            int rowBase = _ps.S + _ps.H;
-            for (int i = 0; i < _KPrime; i++)
-            {
-                WriteEncodingRow(matrix, rowStride, rowBase + i, in _ps, _recvIds[i]);
-            }
-
-            // Build RHS: zeros for prefix, then received symbols in same order
             var rhs = new Span<byte>(_rhs, 0, L * _T);
-            Simd.Clear(rhs.Slice(0, rowBase * _T));
-            var yDst = rhs.Slice(rowBase * _T, _KPrime * _T);
-            Simd.Copy(yDst, new ReadOnlySpan<byte>(_recvSymbols, 0, _KPrime * _T));
+            Simd.Copy(matrix, new ReadOnlySpan<byte>(_matrixBase, 0, L * L));
+            Simd.Copy(rhs, new ReadOnlySpan<byte>(_rhsBase, 0, L * _T));
 
             var interm = new Span<byte>(_intermediate, 0, L * _T);
             var ws = new Span<int>(_workspace, 0, L * 2);
-            SolveLinearSystem(matrix, rhs, _T, in _ps, interm, ws);
 
-            // Rebuild the original object: generate K source symbols into a staging span then trim to F
+            try
+            {
+                SolveLinearSystem(matrix, rhs, _T, in _ps, interm, ws);
+            }
+            catch
+            {
+                return false; // not solvable yet; wait for more replacements
+            }
+
+            // Rebuild the original object: generate K source symbols then trim to F
             int totalBytes = _K * _T;
             if (_decodedObject.Length < totalBytes) return false; // should not happen
             var outSpan = new Span<byte>(_decodedObject, 0, totalBytes);
@@ -933,6 +1068,7 @@ public partial class RaptorQ_Version1 : IFountain
         Span<byte> intermediateSymbols,
         Span<int> workspace)
     {
+        // Build system and solve without I/O or heap traffic.
         BuildLinearSystem(sourceSymbols, symbolSize, in parameters, matrix, rightHandSide);
         SolveLinearSystem(matrix, rightHandSide, symbolSize, in parameters, intermediateSymbols, workspace);
     }
@@ -1124,8 +1260,6 @@ public partial class RaptorQ_Version1 : IFountain
 
     internal const byte IntermediateBuilderAlphaOctet = 2;
 
-
-
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void CreateExtendedSourceBlock(ReadOnlySpan<byte> sourceSymbols, int symbolSize, in RaptorQParameterSet parameters, Span<byte> destination)
     {
@@ -1181,9 +1315,9 @@ public partial class RaptorQ_Version1 : IFountain
     {
         int totalSymbols = parameters.L;
         int totalEntries = totalSymbols * totalSymbols;
-        if (matrix.Length < totalEntries)
+        if (matrix.Length < totalEntries && matrix.Length != (parameters.S + parameters.H) * totalSymbols)
         {
-            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L entries.");
+            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L or (S+H) x L entries.");
         }
 
         int s = parameters.S;
@@ -1237,9 +1371,9 @@ public partial class RaptorQ_Version1 : IFountain
     {
         int totalSymbols = parameters.L;
         int totalEntries = totalSymbols * totalSymbols;
-        if (matrix.Length < totalEntries)
+        if (matrix.Length < totalEntries && matrix.Length != (parameters.S + parameters.H) * totalSymbols)
         {
-            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L entries.");
+            throw new ArgumentOutOfRangeException(nameof(matrix), matrix.Length, "Matrix span must supply L x L or (S+H) x L entries.");
         }
 
         int h = parameters.H;
@@ -1347,16 +1481,21 @@ public partial class RaptorQ_Version1 : IFountain
 
     // =========================================================
     // Optimized solver (Gaussian elimination over GF(256))
+    // Now: Forward elimination (lower only) + Back substitution
     // =========================================================
 
-    // Heuristic for dense kernel usage: at least 64 non-zeros and ≥~33% density
-    private const int DenseMinNonZeros = 64;
+    // Densification heuristic: require a wide segment and enough non-zeros
+    private const int DenseMinSegmentWidth = 256;
+    private const int DenseCrossoverMinNonZeros = 96;
+    // Choose dense when: nonZeroCount * DenseCrossoverNumerator >= segmentWidth (favor sparse unless dense clearly wins)
+    private const int DenseCrossoverNumerator = 10;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool ShouldUseDenseKernel(int nonZeroCount, int segmentWidth)
     {
-        // Avoid tiny segments; require noticeable density to amortize wide ops
-        return (segmentWidth >= 64) && (nonZeroCount >= DenseMinNonZeros) && (nonZeroCount * 3 >= segmentWidth);
+        if (segmentWidth < DenseMinSegmentWidth) return false;
+        if (nonZeroCount < DenseCrossoverMinNonZeros) return false;
+        return nonZeroCount * DenseCrossoverNumerator >= segmentWidth;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1371,6 +1510,73 @@ public partial class RaptorQ_Version1 : IFountain
         matrix[rowOffset + pivot] = 1;
     }
 
+    // Sparse normalization helper (scales only non-zero columns we enumerated)
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static void NormalizePivotRow(Span<byte> matrix, int rowOffset, Span<int> columns, int count, byte inverse)
+    {
+        if (count == 0) return;
+
+        int pivotColumn = columns[0];
+        if (inverse == 1)
+        {
+            matrix[rowOffset + pivotColumn] = 1;
+            return;
+        }
+
+        ref byte inverseRow = ref GetGaloisMultiplyRow(inverse);
+        int index = 1;
+
+        // Unroll by 8 entries
+        for (; index + 8 <= count; index += 8)
+        {
+            int c0 = columns[index + 0]; int i0 = rowOffset + c0; byte v0 = matrix[i0]; if (v0 != 0) matrix[i0] = Unsafe.Add(ref inverseRow, v0);
+            int c1 = columns[index + 1]; int i1 = rowOffset + c1; byte v1 = matrix[i1]; if (v1 != 0) matrix[i1] = Unsafe.Add(ref inverseRow, v1);
+            int c2 = columns[index + 2]; int i2 = rowOffset + c2; byte v2 = matrix[i2]; if (v2 != 0) matrix[i2] = Unsafe.Add(ref inverseRow, v2);
+            int c3 = columns[index + 3]; int i3 = rowOffset + c3; byte v3 = matrix[i3]; if (v3 != 0) matrix[i3] = Unsafe.Add(ref inverseRow, v3);
+            int c4 = columns[index + 4]; int i4 = rowOffset + c4; byte v4 = matrix[i4]; if (v4 != 0) matrix[i4] = Unsafe.Add(ref inverseRow, v4);
+            int c5 = columns[index + 5]; int i5 = rowOffset + c5; byte v5 = matrix[i5]; if (v5 != 0) matrix[i5] = Unsafe.Add(ref inverseRow, v5);
+            int c6 = columns[index + 6]; int i6 = rowOffset + c6; byte v6 = matrix[i6]; if (v6 != 0) matrix[i6] = Unsafe.Add(ref inverseRow, v6);
+            int c7 = columns[index + 7]; int i7 = rowOffset + c7; byte v7 = matrix[i7]; if (v7 != 0) matrix[i7] = Unsafe.Add(ref inverseRow, v7);
+        }
+
+        // Remainder
+        for (; index < count; index++)
+        {
+            int c = columns[index];
+            int i = rowOffset + c;
+            byte v = matrix[i];
+            if (v != 0) matrix[i] = Unsafe.Add(ref inverseRow, v);
+        }
+
+        matrix[rowOffset + pivotColumn] = 1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsAllZeros(ReadOnlySpan<byte> span)
+    {
+        ref byte r = ref MemoryMarshal.GetReference(span);
+        int len = span.Length;
+        int i = 0;
+        for (; i + 8 <= len; i += 8)
+        {
+            if (Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref r, (nint)i)) != 0) return false;
+        }
+        if (i + 4 <= len)
+        {
+            if (Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref r, (nint)i)) != 0) return false;
+            i += 4;
+        }
+        for (; i < len; i++)
+        {
+            if (Unsafe.Add(ref r, (nint)i) != 0) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Solve A * X = Y over GF(256) using forward elimination (lower-only) followed by back-substitution.
+    /// Preserves the existing pivot policy and column permutation. Mutates <paramref name="matrix"/> and <paramref name="rightHandSide"/>.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void SolveLinearSystem(Span<byte> matrix, Span<byte> rightHandSide, int symbolSize, in RaptorQParameterSet parameters, Span<byte> destination, Span<int> workspace)
     {
@@ -1415,12 +1621,14 @@ public partial class RaptorQ_Version1 : IFountain
         int hdpcStart = parameters.S;
         int hdpcEnd = parameters.S + parameters.H;
 
-        // Pointers to avoid bound checks in hot loops
         ref byte mRef = ref MemoryMarshal.GetReference(matrix);
-        ref byte rhsRef = ref MemoryMarshal.GetReference(rightHandSide);
 
+        // -----------------------
+        // Forward elimination
+        // -----------------------
         for (int pivot = 0; pivot < totalSymbols; pivot += 1)
         {
+            // Choose pivot row (prefer smaller weight / non-HDPC). Limit search to rows >= pivot.
             int pivotRow = FindPivotRow(matrix, rowStride, pivot, pivot, totalSymbols, totalSymbols, hdpcStart, hdpcEnd);
             if (pivotRow < 0)
             {
@@ -1435,28 +1643,30 @@ public partial class RaptorQ_Version1 : IFountain
 
             int pivotRowOffset = pivot * rowStride;
 
-            int pivotColumn = FindPivotColumn(matrix, pivotRowOffset, pivot, totalSymbols);
-            if (pivotColumn < 0)
-            {
-                throw new InvalidOperationException("Unable to locate a pivot column with a non-zero value.");
-            }
-
-            if (pivotColumn != pivot)
-            {
-                SwapMatrixColumns(matrix, rowStride, pivotColumn, pivot);
-                int tempColumn = columnPermutation[pivotColumn];
-                columnPermutation[pivotColumn] = columnPermutation[pivot];
-                columnPermutation[pivot] = tempColumn;
-                pivotColumn = pivot;
-                pivotRowOffset = pivot * rowStride;
-            }
-
+            // Extract non-zero columns of the pivot row in [pivot..end) once.
             int pivotColumnCount = ExtractNonZeroColumns(matrix, pivotRowOffset, pivot, totalSymbols, pivotColumns);
             if (pivotColumnCount == 0)
             {
                 throw new InvalidOperationException("Pivot row is zero; matrix is singular.");
             }
 
+            int pivotColumn = pivotColumns[0];
+
+            // Ensure pivot column is at 'pivot' by swapping columns.
+            if (pivotColumn != pivot)
+            {
+                SwapMatrixColumns(matrix, rowStride, pivotColumn, pivot);
+                // Track permutation
+                int tmp = columnPermutation[pivotColumn];
+                columnPermutation[pivotColumn] = columnPermutation[pivot];
+                columnPermutation[pivot] = tmp;
+
+                // Reflect swap in our local list cheaply: put 'pivot' at index 0.
+                pivotColumns[0] = pivot;
+                pivotColumn = pivot;
+            }
+
+            // Read pivot value post-swap
             byte pivotValue = Unsafe.Add(ref mRef, pivotRowOffset + pivot);
             if (pivotValue == 0)
             {
@@ -1470,11 +1680,11 @@ public partial class RaptorQ_Version1 : IFountain
             {
                 byte inverse = GaloisField256Divide(1, pivotValue);
 
-                // Decide dense vs sparse normalization over row segment [pivot+1..end)
                 int segStart = pivot + 1;
                 int segWidth = rowStride - segStart;
-                bool useDenseNorm = ShouldUseDenseKernel(pivotColumnCount - 1, segWidth); // subtract pivot itself
+                int eliminationStart = 1; // first entry is pivot itself
 
+                bool useDenseNorm = ShouldUseDenseKernel(pivotColumnCount - eliminationStart, segWidth);
                 if (useDenseNorm)
                 {
                     NormalizePivotRowDense(matrix, pivotRowOffset, pivot, rowStride, inverse);
@@ -1488,52 +1698,54 @@ public partial class RaptorQ_Version1 : IFountain
             }
             else
             {
-                // Ensure canonical "1" at pivot (some rows may have 1 already)
+                // ensure canonical 1 at the pivot
                 Unsafe.Add(ref mRef, pivotRowOffset + pivot) = 1;
             }
 
-            // Columns to eliminate start after pivot if pivot is listed first
-            int eliminationStart = (pivotColumns[0] == pivot) ? 1 : 0;
+            // Columns to eliminate start after pivot location in our list
+            int elimStart = 1; // pivotColumns[0] == pivot
 
-            // Precompute dense eligibility for this pivot (same across all target rows)
             int denseSegStart = pivot + 1;
             int denseSegWidth = rowStride - denseSegStart;
-            bool useDenseElimination = ShouldUseDenseKernel(pivotColumnCount - eliminationStart, denseSegWidth);
+            bool useDenseElimination = ShouldUseDenseKernel(pivotColumnCount - elimStart, denseSegWidth);
 
-            // Slices used by dense elimination
             ReadOnlySpan<byte> pivotRowDense = default;
             if (useDenseElimination && denseSegWidth > 0)
             {
                 pivotRowDense = matrix.Slice(pivotRowOffset + denseSegStart, denseSegWidth);
             }
 
-            // Eliminate column 'pivot' in all other rows
-            for (int row = 0; row < totalSymbols; row += 1)
-            {
-                if (row == pivot)
-                {
-                    continue;
-                }
+            // RHS shortcut: if pivot RHS is all zeros, skip MultiplyAdd on RHS entirely for this pivot.
+            bool pivotRhsIsZero = IsAllZeros(pivotSymbolSpan);
 
+            // Eliminate pivot column from rows BELOW only (forward elimination)
+            for (int row = pivot + 1; row < totalSymbols; row++)
+            {
                 int rowOffset = row * rowStride;
                 byte factor = Unsafe.Add(ref mRef, rowOffset + pivot);
-                if (factor == 0)
-                {
-                    continue;
-                }
+                if (factor == 0) continue;
 
                 // zero the pivot column entry
                 Unsafe.Add(ref mRef, rowOffset + pivot) = 0;
 
-                // RHS: y[row] ^= factor * y[pivot]
-                Span<byte> targetSymbol = rightHandSide.Slice(row * symbolSize, symbolSize);
-                MultiplyAdd(targetSymbol, pivotSymbolSpan, factor);
+                // RHS update (if needed)
+                if (!pivotRhsIsZero)
+                {
+                    Span<byte> targetSymbol = rightHandSide.Slice(row * symbolSize, symbolSize);
+                    if (factor == 1)
+                    {
+                        Simd.Xor(targetSymbol, pivotSymbolSpan);
+                    }
+                    else
+                    {
+                        MultiplyAdd(targetSymbol, pivotSymbolSpan, factor);
+                    }
+                }
 
                 // Matrix row update
                 if (useDenseElimination && denseSegWidth > 0)
                 {
                     Span<byte> targetRowDense = matrix.Slice(rowOffset + denseSegStart, denseSegWidth);
-
                     if (factor == 1)
                     {
                         Simd.Xor(targetRowDense, pivotRowDense);
@@ -1542,152 +1754,92 @@ public partial class RaptorQ_Version1 : IFountain
                     {
                         Simd.MulAddByConst(targetRowDense, pivotRowDense, factor);
                     }
-
                     continue;
                 }
 
-                if (eliminationStart >= pivotColumnCount)
-                {
-                    continue;
-                }
+                if (elimStart >= pivotColumnCount) continue;
 
-                // Sparse path (touch only pivot columns)
                 if (factor == 1)
                 {
-                    int idx = eliminationStart;
-
-                    // Unroll by 8 columns
-                    for (; idx + 8 <= pivotColumnCount; idx += 8)
+                    int idxNZ = elimStart;
+                    for (; idxNZ + 8 <= pivotColumnCount; idxNZ += 8)
                     {
-                        int c0 = pivotColumns[idx + 0];
-                        int c1 = pivotColumns[idx + 1];
-                        int c2 = pivotColumns[idx + 2];
-                        int c3 = pivotColumns[idx + 3];
-                        int c4 = pivotColumns[idx + 4];
-                        int c5 = pivotColumns[idx + 5];
-                        int c6 = pivotColumns[idx + 6];
-                        int c7 = pivotColumns[idx + 7];
+                        int c0 = pivotColumns[idxNZ + 0]; byte v0 = Unsafe.Add(ref mRef, pivotRowOffset + c0); if (v0 != 0) Unsafe.Add(ref mRef, rowOffset + c0) ^= v0;
+                        int c1 = pivotColumns[idxNZ + 1]; byte v1 = Unsafe.Add(ref mRef, pivotRowOffset + c1); if (v1 != 0) Unsafe.Add(ref mRef, rowOffset + c1) ^= v1;
+                        int c2 = pivotColumns[idxNZ + 2]; byte v2 = Unsafe.Add(ref mRef, pivotRowOffset + c2); if (v2 != 0) Unsafe.Add(ref mRef, rowOffset + c2) ^= v2;
+                        int c3 = pivotColumns[idxNZ + 3]; byte v3 = Unsafe.Add(ref mRef, pivotRowOffset + c3); if (v3 != 0) Unsafe.Add(ref mRef, rowOffset + c3) ^= v3;
+                        int c4 = pivotColumns[idxNZ + 4]; byte v4 = Unsafe.Add(ref mRef, pivotRowOffset + c4); if (v4 != 0) Unsafe.Add(ref mRef, rowOffset + c4) ^= v4;
+                        int c5 = pivotColumns[idxNZ + 5]; byte v5 = Unsafe.Add(ref mRef, pivotRowOffset + c5); if (v5 != 0) Unsafe.Add(ref mRef, rowOffset + c5) ^= v5;
+                        int c6 = pivotColumns[idxNZ + 6]; byte v6 = Unsafe.Add(ref mRef, pivotRowOffset + c6); if (v6 != 0) Unsafe.Add(ref mRef, rowOffset + c6) ^= v6;
+                        int c7 = pivotColumns[idxNZ + 7]; byte v7 = Unsafe.Add(ref mRef, pivotRowOffset + c7); if (v7 != 0) Unsafe.Add(ref mRef, rowOffset + c7) ^= v7;
+                    }
+                    for (; idxNZ < pivotColumnCount; idxNZ++)
+                    {
+                        int c = pivotColumns[idxNZ];
+                        byte v = Unsafe.Add(ref mRef, pivotRowOffset + c);
+                        if (v != 0) Unsafe.Add(ref mRef, rowOffset + c) ^= v;
+                    }
+                }
+                else
+                {
+                    // general sparse: factor * pivotRowEntries (only columns in the list)
+                    ref byte factorRow = ref GetGaloisMultiplyRow(factor);
+                    int si = elimStart;
 
-                        byte v0 = Unsafe.Add(ref mRef, pivotRowOffset + c0);
-                        if (v0 != 0) Unsafe.Add(ref mRef, rowOffset + c0) ^= v0;
-
-                        byte v1 = Unsafe.Add(ref mRef, pivotRowOffset + c1);
-                        if (v1 != 0) Unsafe.Add(ref mRef, rowOffset + c1) ^= v1;
-
-                        byte v2 = Unsafe.Add(ref mRef, pivotRowOffset + c2);
-                        if (v2 != 0) Unsafe.Add(ref mRef, rowOffset + c2) ^= v2;
-
-                        byte v3 = Unsafe.Add(ref mRef, pivotRowOffset + c3);
-                        if (v3 != 0) Unsafe.Add(ref mRef, rowOffset + c3) ^= v3;
-
-                        byte v4 = Unsafe.Add(ref mRef, pivotRowOffset + c4);
-                        if (v4 != 0) Unsafe.Add(ref mRef, rowOffset + c4) ^= v4;
-
-                        byte v5 = Unsafe.Add(ref mRef, pivotRowOffset + c5);
-                        if (v5 != 0) Unsafe.Add(ref mRef, rowOffset + c5) ^= v5;
-
-                        byte v6 = Unsafe.Add(ref mRef, pivotRowOffset + c6);
-                        if (v6 != 0) Unsafe.Add(ref mRef, rowOffset + c6) ^= v6;
-
-                        byte v7 = Unsafe.Add(ref mRef, pivotRowOffset + c7);
-                        if (v7 != 0) Unsafe.Add(ref mRef, rowOffset + c7) ^= v7;
+                    for (; si + 8 <= pivotColumnCount; si += 8)
+                    {
+                        int c0 = pivotColumns[si + 0]; byte e0 = Unsafe.Add(ref mRef, pivotRowOffset + c0); if (e0 != 0) Unsafe.Add(ref mRef, rowOffset + c0) ^= Unsafe.Add(ref factorRow, e0);
+                        int c1 = pivotColumns[si + 1]; byte e1 = Unsafe.Add(ref mRef, pivotRowOffset + c1); if (e1 != 0) Unsafe.Add(ref mRef, rowOffset + c1) ^= Unsafe.Add(ref factorRow, e1);
+                        int c2 = pivotColumns[si + 2]; byte e2 = Unsafe.Add(ref mRef, pivotRowOffset + c2); if (e2 != 0) Unsafe.Add(ref mRef, rowOffset + c2) ^= Unsafe.Add(ref factorRow, e2);
+                        int c3 = pivotColumns[si + 3]; byte e3 = Unsafe.Add(ref mRef, pivotRowOffset + c3); if (e3 != 0) Unsafe.Add(ref mRef, rowOffset + c3) ^= Unsafe.Add(ref factorRow, e3);
+                        int c4 = pivotColumns[si + 4]; byte e4 = Unsafe.Add(ref mRef, pivotRowOffset + c4); if (e4 != 0) Unsafe.Add(ref mRef, rowOffset + c4) ^= Unsafe.Add(ref factorRow, e4);
+                        int c5 = pivotColumns[si + 5]; byte e5 = Unsafe.Add(ref mRef, pivotRowOffset + c5); if (e5 != 0) Unsafe.Add(ref mRef, rowOffset + c5) ^= Unsafe.Add(ref factorRow, e5);
+                        int c6 = pivotColumns[si + 6]; byte e6 = Unsafe.Add(ref mRef, pivotRowOffset + c6); if (e6 != 0) Unsafe.Add(ref mRef, rowOffset + c6) ^= Unsafe.Add(ref factorRow, e6);
+                        int c7 = pivotColumns[si + 7]; byte e7 = Unsafe.Add(ref mRef, pivotRowOffset + c7); if (e7 != 0) Unsafe.Add(ref mRef, rowOffset + c7) ^= Unsafe.Add(ref factorRow, e7);
                     }
 
-                    for (; idx < pivotColumnCount; idx += 1)
+                    for (; si < pivotColumnCount; si++)
                     {
-                        int c = pivotColumns[idx];
+                        int c = pivotColumns[si];
                         byte pv = Unsafe.Add(ref mRef, pivotRowOffset + c);
                         if (pv != 0)
                         {
-                            Unsafe.Add(ref mRef, rowOffset + c) ^= pv;
+                            Unsafe.Add(ref mRef, rowOffset + c) ^= Unsafe.Add(ref factorRow, pv);
                         }
-                    }
-
-                    continue;
-                }
-
-                // General sparse path: multiply each pivot entry by factor, then XOR.
-                ref byte factorRow = ref GetGaloisMultiplyRow(factor);
-                int si = eliminationStart;
-
-                for (; si + 8 <= pivotColumnCount; si += 8)
-                {
-                    int c0 = pivotColumns[si + 0];
-                    byte e0 = Unsafe.Add(ref mRef, pivotRowOffset + c0);
-                    if (e0 != 0)
-                    {
-                        int i0 = rowOffset + c0;
-                        Unsafe.Add(ref mRef, i0) ^= Unsafe.Add(ref factorRow, e0);
-                    }
-
-                    int c1 = pivotColumns[si + 1];
-                    byte e1 = Unsafe.Add(ref mRef, pivotRowOffset + c1);
-                    if (e1 != 0)
-                    {
-                        int i1 = rowOffset + c1;
-                        Unsafe.Add(ref mRef, i1) ^= Unsafe.Add(ref factorRow, e1);
-                    }
-
-                    int c2 = pivotColumns[si + 2];
-                    byte e2 = Unsafe.Add(ref mRef, pivotRowOffset + c2);
-                    if (e2 != 0)
-                    {
-                        int i2 = rowOffset + c2;
-                        Unsafe.Add(ref mRef, i2) ^= Unsafe.Add(ref factorRow, e2);
-                    }
-
-                    int c3 = pivotColumns[si + 3];
-                    byte e3 = Unsafe.Add(ref mRef, pivotRowOffset + c3);
-                    if (e3 != 0)
-                    {
-                        int i3 = rowOffset + c3;
-                        Unsafe.Add(ref mRef, i3) ^= Unsafe.Add(ref factorRow, e3);
-                    }
-
-                    int c4 = pivotColumns[si + 4];
-                    byte e4 = Unsafe.Add(ref mRef, pivotRowOffset + c4);
-                    if (e4 != 0)
-                    {
-                        int i4 = rowOffset + c4;
-                        Unsafe.Add(ref mRef, i4) ^= Unsafe.Add(ref factorRow, e4);
-                    }
-
-                    int c5 = pivotColumns[si + 5];
-                    byte e5 = Unsafe.Add(ref mRef, pivotRowOffset + c5);
-                    if (e5 != 0)
-                    {
-                        int i5 = rowOffset + c5;
-                        Unsafe.Add(ref mRef, i5) ^= Unsafe.Add(ref factorRow, e5);
-                    }
-
-                    int c6 = pivotColumns[si + 6];
-                    byte e6 = Unsafe.Add(ref mRef, pivotRowOffset + c6);
-                    if (e6 != 0)
-                    {
-                        int i6 = rowOffset + c6;
-                        Unsafe.Add(ref mRef, i6) ^= Unsafe.Add(ref factorRow, e6);
-                    }
-
-                    int c7 = pivotColumns[si + 7];
-                    byte e7 = Unsafe.Add(ref mRef, pivotRowOffset + c7);
-                    if (e7 != 0)
-                    {
-                        int i7 = rowOffset + c7;
-                        Unsafe.Add(ref mRef, i7) ^= Unsafe.Add(ref factorRow, e7);
-                    }
-                }
-
-                for (; si < pivotColumnCount; si += 1)
-                {
-                    int c = pivotColumns[si];
-                    byte pv = Unsafe.Add(ref mRef, pivotRowOffset + c);
-                    if (pv != 0)
-                    {
-                        int i = rowOffset + c;
-                        Unsafe.Add(ref mRef, i) ^= Unsafe.Add(ref factorRow, pv);
                     }
                 }
             }
+        }
+
+        // -----------------------
+        // Back substitution
+        // -----------------------
+        for (int row = totalSymbols - 1; row >= 0; row--)
+        {
+            int rowOffset = row * rowStride;
+
+            // x = rhs[row] - sum_{j>row} (A[row,j] * x_j)
+            Span<byte> x = rightHandSide.Slice(row * symbolSize, symbolSize);
+
+            // Extract non-zeros to the right of the diagonal
+            int count = ExtractNonZeroColumns(matrix, rowOffset, row + 1, totalSymbols, pivotColumns);
+            for (int i = 0; i < count; i++)
+            {
+                int col = pivotColumns[i];
+                byte a = matrix[rowOffset + col];
+                if (a == 0) continue;
+
+                ReadOnlySpan<byte> xj = rightHandSide.Slice(col * symbolSize, symbolSize);
+                if (a == 1)
+                {
+                    Simd.Xor(x, xj);
+                }
+                else
+                {
+                    MultiplyAdd(x, xj, a);
+                }
+            }
+            // At this point, since diagonal is 1, x already equals solution for this row.
         }
 
         // Apply column permutation to RHS into destination
@@ -1769,115 +1921,53 @@ public partial class RaptorQ_Version1 : IFountain
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    internal static int FindPivotColumn(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd)
+    internal static int ExtractNonZeroColumns(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd, Span<int> destination)
     {
-        for (int column = columnStart; column < columnEnd; column += 1)
+        // Word-scan fast path: skip whole 8-byte blocks that are all zero,
+        // then inspect only the hit bytes—fewer memory reads and branches.
+        ref byte baseRef = ref MemoryMarshal.GetReference(matrix);
+        int start = rowOffset + columnStart;
+        int end = rowOffset + columnEnd;
+
+        int count = 0;
+        int i = start;
+
+        // Align to 8 if possible (not required for correctness)
+        for (; i < end && ((i & 7) != 0); i++)
         {
-            if (matrix[rowOffset + column] != 0)
+            if (Unsafe.Add(ref baseRef, (nint)i) != 0)
             {
-                return column;
+                destination[count++] = (i - rowOffset);
             }
         }
 
-        return -1;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    internal static int ExtractNonZeroColumns(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd, Span<int> destination)
-    {
-        int count = 0;
-        for (int column = columnStart; column < columnEnd; column += 1)
+        for (; i + 8 <= end; i += 8)
         {
-            if (matrix[rowOffset + column] != 0)
+            ulong w = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref baseRef, (nint)i));
+            if (w == 0) continue;
+
+            // Check bytes inside this 8-byte word
+            if ((byte)(w & 0xFF) != 0) destination[count++] = (i - rowOffset) + 0;
+            if ((byte)((w >> 8) & 0xFF) != 0) destination[count++] = (i - rowOffset) + 1;
+            if ((byte)((w >> 16) & 0xFF) != 0) destination[count++] = (i - rowOffset) + 2;
+            if ((byte)((w >> 24) & 0xFF) != 0) destination[count++] = (i - rowOffset) + 3;
+            if ((byte)((w >> 32) & 0xFF) != 0) destination[count++] = (i - rowOffset) + 4;
+            if ((byte)((w >> 40) & 0xFF) != 0) destination[count++] = (i - rowOffset) + 5;
+            if ((byte)((w >> 48) & 0xFF) != 0) destination[count++] = (i - rowOffset) + 6;
+            if ((byte)((w >> 56) & 0xFF) != 0) destination[count++] = (i - rowOffset) + 7;
+        }
+
+        for (; i < end; i++)
+        {
+            if (Unsafe.Add(ref baseRef, (nint)i) != 0)
             {
-                destination[count] = column;
-                count += 1;
+                destination[count++] = (i - rowOffset);
             }
         }
 
         return count;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    internal static void NormalizePivotRow(Span<byte> matrix, int rowOffset, Span<int> columns, int count, byte inverse)
-    {
-        if (count == 0)
-        {
-            return;
-        }
-
-        int pivotColumn = columns[0];
-        if (inverse == 1)
-        {
-            matrix[rowOffset + pivotColumn] = 1;
-            return;
-        }
-
-        ref byte inverseRow = ref GetGaloisMultiplyRow(inverse);
-
-        int index = 1;
-
-        // Unroll by 8 entries
-        for (; index + 8 <= count; index += 8)
-        {
-            int c0 = columns[index + 0];
-            int i0 = rowOffset + c0;
-            byte v0 = matrix[i0]; if (v0 != 0) matrix[i0] = Unsafe.Add(ref inverseRow, v0);
-
-            int c1 = columns[index + 1];
-            int i1 = rowOffset + c1;
-            byte v1 = matrix[i1]; if (v1 != 0) matrix[i1] = Unsafe.Add(ref inverseRow, v1);
-
-            int c2 = columns[index + 2];
-            int i2 = rowOffset + c2;
-            byte v2 = matrix[i2]; if (v2 != 0) matrix[i2] = Unsafe.Add(ref inverseRow, v2);
-
-            int c3 = columns[index + 3];
-            int i3 = rowOffset + c3;
-            byte v3 = matrix[i3]; if (v3 != 0) matrix[i3] = Unsafe.Add(ref inverseRow, v3);
-
-            int c4 = columns[index + 4];
-            int i4 = rowOffset + c4;
-            byte v4 = matrix[i4]; if (v4 != 0) matrix[i4] = Unsafe.Add(ref inverseRow, v4);
-
-            int c5 = columns[index + 5];
-            int i5 = rowOffset + c5;
-            byte v5 = matrix[i5]; if (v5 != 0) matrix[i5] = Unsafe.Add(ref inverseRow, v5);
-
-            int c6 = columns[index + 6];
-            int i6 = rowOffset + c6;
-            byte v6 = matrix[i6]; if (v6 != 0) matrix[i6] = Unsafe.Add(ref inverseRow, v6);
-
-            int c7 = columns[index + 7];
-            int i7 = rowOffset + c7;
-            byte v7 = matrix[i7]; if (v7 != 0) matrix[i7] = Unsafe.Add(ref inverseRow, v7);
-        }
-
-        // Remainder (by 1)
-        for (; index < count; index += 1)
-        {
-            int column = columns[index];
-            int elementIndex = rowOffset + column;
-            byte value = matrix[elementIndex];
-            if (value != 0)
-            {
-                matrix[elementIndex] = Unsafe.Add(ref inverseRow, (int)value);
-            }
-        }
-
-        matrix[rowOffset + pivotColumn] = 1;
-    }
-
-    // ============================
-    // Fast non-zero byte counters
-    // ============================
-
-    /// <summary>
-    /// Counts non-zero bytes in [columnStart, columnEnd) on the given row using wide word scans.
-    /// Uses the classic zero-byte detection trick:
-    ///   zeros = popcnt(((x - 0x01..01) & ~x & 0x80..80))
-    /// and returns (width - zeros) with tight tails.
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static int CountNonZeroInRange(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd)
     {
@@ -2037,7 +2127,7 @@ public partial class RaptorQ_Version1 : IFountain
         int expectedSourceLength = parameters.K * symbolSize;
         if (sourceSymbols.Length != expectedSourceLength)
         {
-            throw new ArgumentOutOfRangeException(nameof(sourceSymbols), sourceSymbols.Length, "Source symbol payload length must equal K * T.");
+            throw new ArgumentOutOfRangeException(nameof(sourceSymbols), sourceSymbols.Length, "Source symbol payload length does not match K * T.");
         }
 
         int rhsLength = totalSymbols * symbolSize;
@@ -2049,7 +2139,7 @@ public partial class RaptorQ_Version1 : IFountain
         // Matrix: LDPC | HDPC | K' encoding rows
         PopulateMatrix(matrix, in parameters);
 
-        // RHS in one pass (avoid extended slice + second copy):
+        // RHS in one pass:
         // [0 .. (S+H)-1] zeros, then K source symbols, then (K'-K) zero padding.
         int prefixSymbols = parameters.S + parameters.H;
         int prefixBytes = prefixSymbols * symbolSize;
