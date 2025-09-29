@@ -1,8 +1,10 @@
+// File: RaptorQ/RaptorQ_Version1.cs
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Numerics; // Added: for BitOperations.PopCount
 
 namespace RaptorQ;
 
@@ -1093,7 +1095,7 @@ public partial class RaptorQ_Version2 : IFountain
         int expectedDestinationLength = parameters.L * symbolSize;
         if (destination.Length != expectedDestinationLength)
         {
-            throw new ArgumentOutOfRangeException(nameof(destination), destination.Length, "Destination span length must equal L * T.");
+            throw new ArgumentOutOfRangeException(nameof(destination), destination.Length, "Destination span must supply room for L * T bytes.");
         }
 
         int prefixSymbols = parameters.S + parameters.H;
@@ -1475,20 +1477,66 @@ public partial class RaptorQ_Version2 : IFountain
         }
     }
 
+    // ============================================
+    // Optimized pivot selection & row weight paths
+    // ============================================
+
+    /// <summary>
+    /// Find a good pivot row using a 2-phase strategy:
+    ///  (1) Fast path: restrict to rows that already have a non-zero in the current pivot column.
+    ///  (2) Fallback: bounded full-range scan. Both use early-exit bounded counting and prefer non-HDPC on ties.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static int FindPivotRow(Span<byte> matrix, int rowStride, int startRow, int columnStart, int columnEnd, int totalRows, int hdpcStart, int hdpcEnd)
     {
         int bestRow = -1;
         int bestWeight = int.MaxValue;
         bool bestIsHdpc = false;
 
-        for (int row = startRow; row < totalRows; row += 1)
+        // -------------------------------
+        // Phase 1: rows with non-zero at pivot column
+        // -------------------------------
+        if (columnStart < columnEnd)
+        {
+            for (int row = startRow; row < totalRows; row++)
+            {
+                int rowOffset = row * rowStride;
+                // Quick check on pivot column
+                if (matrix[rowOffset + columnStart] == 0)
+                    continue;
+
+                // Bounded weight count; early-exit if we can't beat the best so far
+                int weight = CountNonZeroInRangeBounded(matrix, rowOffset, columnStart, columnEnd, bestWeight);
+                if (weight == 0)
+                    continue;
+
+                bool isHdpc = row >= hdpcStart && row < hdpcEnd;
+
+                if (bestRow == -1 || weight < bestWeight || (weight == bestWeight && bestIsHdpc && !isHdpc))
+                {
+                    bestRow = row;
+                    bestWeight = weight;
+                    bestIsHdpc = isHdpc;
+
+                    // Best possible: weight==1 and non-HDPC � no need to keep scanning
+                    if (bestWeight == 1 && !bestIsHdpc)
+                        return bestRow;
+                }
+            }
+
+            if (bestRow != -1)
+                return bestRow;
+        }
+
+        // -------------------------------
+        // Phase 2: full fallback scan (bounded)
+        // -------------------------------
+        for (int row = startRow; row < totalRows; row++)
         {
             int rowOffset = row * rowStride;
-            int weight = CountNonZeroInRange(matrix, rowOffset, columnStart, columnEnd);
+            int weight = CountNonZeroInRangeBounded(matrix, rowOffset, columnStart, columnEnd, bestWeight);
             if (weight == 0)
-            {
                 continue;
-            }
 
             bool isHdpc = row >= hdpcStart && row < hdpcEnd;
             if (bestRow == -1 || weight < bestWeight || (weight == bestWeight && bestIsHdpc && !isHdpc))
@@ -1496,12 +1544,16 @@ public partial class RaptorQ_Version2 : IFountain
                 bestRow = row;
                 bestWeight = weight;
                 bestIsHdpc = isHdpc;
+
+                if (bestWeight == 1 && !bestIsHdpc)
+                    return bestRow;
             }
         }
 
         return bestRow;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static int FindPivotColumn(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd)
     {
         for (int column = columnStart; column < columnEnd; column += 1)
@@ -1515,6 +1567,7 @@ public partial class RaptorQ_Version2 : IFountain
         return -1;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static int ExtractNonZeroColumns(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd, Span<int> destination)
     {
         int count = 0;
@@ -1530,6 +1583,7 @@ public partial class RaptorQ_Version2 : IFountain
         return count;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void NormalizePivotRow(Span<byte> matrix, int rowOffset, Span<int> columns, int count, byte inverse)
     {
         if (count == 0)
@@ -1597,20 +1651,104 @@ public partial class RaptorQ_Version2 : IFountain
         matrix[rowOffset + pivotColumn] = 1;
     }
 
+    // ============================
+    // Fast non-zero byte counters
+    // ============================
+
+    /// <summary>
+    /// Counts non-zero bytes in [columnStart, columnEnd) on the given row using wide word scans.
+    /// Uses the classic zero-byte detection trick:
+    ///   zeros = popcnt(((x - 0x01..01) & ~x & 0x80..80))
+    /// and returns (width - zeros) with tight tails.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static int CountNonZeroInRange(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd)
     {
+        ref byte baseRef = ref MemoryMarshal.GetReference(matrix);
+        int start = rowOffset + columnStart;
+        int end = rowOffset + columnEnd;
+
         int count = 0;
-        for (int column = columnStart; column < columnEnd; column += 1)
+        int i = start;
+
+        // 8-byte chunks
+        for (; i + 8 <= end; i += 8)
         {
-            if (matrix[rowOffset + column] != 0)
+            ulong w = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref baseRef, (nint)i));
+            ulong z = (w - 0x0101010101010101UL) & ~w & 0x8080808080808080UL;
+            int zeroBytes = BitOperations.PopCount(z);
+            count += 8 - zeroBytes;
+        }
+
+        // 4-byte chunk
+        if (i + 4 <= end)
+        {
+            uint w = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref baseRef, (nint)i));
+            uint z = (w - 0x01010101u) & ~w & 0x80808080u;
+            int zeroBytes = BitOperations.PopCount(z);
+            count += 4 - zeroBytes;
+            i += 4;
+        }
+
+        // Tail
+        for (; i < end; i++)
+        {
+            if (Unsafe.Add(ref baseRef, (nint)i) != 0)
+                count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Same as CountNonZeroInRange but **early-exits** once the running count reaches <paramref name="bound"/>.
+    /// This significantly reduces work during pivot search when a row can no longer beat the current best.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    internal static int CountNonZeroInRangeBounded(Span<byte> matrix, int rowOffset, int columnStart, int columnEnd, int bound)
+    {
+        ref byte baseRef = ref MemoryMarshal.GetReference(matrix);
+        int start = rowOffset + columnStart;
+        int end = rowOffset + columnEnd;
+
+        int count = 0;
+        int i = start;
+
+        // 8-byte chunks
+        for (; i + 8 <= end; i += 8)
+        {
+            ulong w = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref baseRef, (nint)i));
+            ulong z = (w - 0x0101010101010101UL) & ~w & 0x8080808080808080UL;
+            int nonZero = 8 - BitOperations.PopCount(z);
+            count += nonZero;
+            if (count >= bound) return count;
+        }
+
+        // 4-byte chunk
+        if (i + 4 <= end)
+        {
+            uint w = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref baseRef, (nint)i));
+            uint z = (w - 0x01010101u) & ~w & 0x80808080u;
+            int nonZero = 4 - BitOperations.PopCount(z);
+            count += nonZero;
+            if (count >= bound) return count;
+            i += 4;
+        }
+
+        // Tail
+        for (; i < end; i++)
+        {
+            if (Unsafe.Add(ref baseRef, (nint)i) != 0)
             {
-                count += 1;
+                count++;
+                if (count >= bound) return count;
             }
         }
 
         return count;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void SwapMatrixColumns(Span<byte> matrix, int rowStride, int leftColumn, int rightColumn)
     {
         if (leftColumn == rightColumn)
@@ -1628,6 +1766,7 @@ public partial class RaptorQ_Version2 : IFountain
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void SwapMatrixRows(Span<byte> matrix, int rowStride, int leftRow, int rightRow)
     {
         if (leftRow == rightRow)
@@ -1643,6 +1782,7 @@ public partial class RaptorQ_Version2 : IFountain
         Simd.Xor(left, right);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void SwapRightHandSideRows(Span<byte> rightHandSide, int symbolSize, int leftRow, int rightRow)
     {
         if (leftRow == rightRow)
@@ -1658,6 +1798,7 @@ public partial class RaptorQ_Version2 : IFountain
         Simd.Xor(left, right);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void BuildLinearSystem(ReadOnlySpan<byte> sourceSymbols, int symbolSize, in RaptorQParameterSet parameters, Span<byte> matrix, Span<byte> rightHandSide)
     {
         if (symbolSize <= 0)
