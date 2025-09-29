@@ -25,7 +25,11 @@ internal class Program
                 encoder = fountain.RentEncoder(in options);
                 decoder = fountain.RentDecoder(in options);
 
+                Stopwatch sw = Stopwatch.StartNew();
                 FountainDescriptor descriptor = encoder.BeginObject(1u, data);
+                sw.Stop();
+                Console.WriteLine($"Encoder initialized in {sw.Elapsed.TotalMilliseconds:0.00} ms.");
+
                 decoder.BeginObject(1u, in descriptor);
 
                 byte[] packet = new byte[options.PacketSize];
@@ -52,9 +56,10 @@ internal class Program
                 }
                 while (!decoder.IsComplete);
 
-                bool ok = decoder.GetObjectSpan().SequenceEqual(data);
+                stopwatch.Stop();
+                Console.WriteLine($"Decoding completed in {stopwatch.Elapsed.TotalMilliseconds:0.00} ms, {received} packets received, {sent} packets sent.");
 
-                Console.WriteLine($"Decoded after {sent} sends with {received} receives.");
+                bool ok = decoder.GetObjectSpan().SequenceEqual(data);
 
                 if (!ok)
                 {
