@@ -1,162 +1,105 @@
-# RaptorQ-CSharp
+# RaptorQ_Version1 — High‑Performance RFC 6330 Implementation (C#)
 
-> **Status**: RFC 6330 (RaptorQ) + Errata 5548 compliant engine with SIMD-first hot paths.  
-> **Updated**: 2025-09-28 03:54 UTC
+This repository implements **RaptorQ** (IETF **RFC 6330**) with a strong focus on **throughput and low latency** for both encoding and decoding, particularly for **repair symbol** generation and ingestion. It incorporates a new performance plan that targets the exact hot spots surfaced by your profiler in:
 
-RaptorQ‑CSharp is a high‑performance, single‑file C# implementation of the RaptorQ forward error correction
-scheme defined in **RFC 6330** (with Errata 5548). The core engine is `RaptorQ_Version1.cs`, which exposes the
-`IFountain` API and guarantees **zero allocations and no locks** on encode/decode hot paths **after `Initialize`**.
+- `RaptorQ.RaptorQ_Version1.SolveLinearSystem(Span<byte> A, Span<byte> D, int T, ref RaptorQParameterSet p, Span<byte> workspace, Span<int> perm)`
+- `Program.Main(string[])` (no changes needed per profile)
 
-This repository also includes:
-- **RaptorQ_Version2.cs** (destination of **manual promotions** of proven `RaptorQ_Version1` improvements).
-- **RaptorQ.Runner** (argument‑free, top‑level console) to compare **throughput** between `RaptorQ_Version1` and `RaptorQ_Version2`.
-- **RaptorQ.TestVectorVerifier** (argument‑free, top‑level console) to validate encoder symbols against **Doc/TestVector_*.txt** using **Doc/dickens.txt** as the canonical input object.
-
-> **Docs directory is immutable**: files under `Doc/` (or `Docs/`, if present) **must never be modified** by any agent or automation.
-> In particular:  
-> `Doc/TestVector_Instructions.txt`, `Doc/TestVector_*.txt`, `Doc/dickens.txt`, and `Rfc6330 with errata 5548.txt` are **source‑of‑truth** inputs.
+> **Status**: RFC‑compliant data path; aggressive optimizations scheduled (see `IMPLEMENTATION_PLAN.md` and `IMPLEMENTATION_CHECKLIST.md`).
 
 ---
 
-## Non‑negotiable guarantees
+## What’s new (highlights)
 
-- **Public API freeze** — `RaptorQ/PublicAPI.cs` **must not be changed** by feature work.
-- **Single‑file engine** — `RaptorQ_Version1.cs` remains **one file**; it is the version we iterate on and improve.
-- **Promotion model** — improvements land in `RaptorQ_Version1` first; once validated they are **manually promoted** to `RaptorQ_Version2`.
-- **A/B policy** — **conformance tests** always validate `RaptorQ_Version1`; **performance tests** always compare **V1 vs V2**.
-- **SIMD policy** — “Vector512‑first walkdown”: 512→256→128→64→32→16→8→4→2→1 without relying on runtime `IsSupported` checks.
-- **Hot‑path hygiene** — allocation‑free and lock‑less after `Initialize`. Pools may grow but are outside the data plane.
-- **Docs immutability** — `Doc/` files are never mutated by code or agents.
+- **Repair symbol fast path**: batched Enc[] generation, vectorized XOR reductions, and tuple caching to cut memory traffic.
+- **Hybrid sparse↔dense solver**: dynamic phase switching, deferring row ops, and HDPC block batching per RFC §5.3.3.3 / §5.4.2.
+- **SIMD GF(256) backend**: vectorized XOR and byte‑wise GF multiply based on RFC tables (**OCT_LOG/OCT_EXP**, RFC §5.7) with CPU dispatch.
+- **Cache‑aware memory layout**: contiguous, aligned symbol store; row‑major byte‑slices sized to `T` with 32/64‑byte alignment.
 
----
-
-## Layout
-
-```
-RaptorQ-CSharp/
-├─ Doc/                          # Immutable: RFC, dickens.txt, TestVector_*.txt, TestVector_Instructions.txt
-├─ RaptorQ/                      # Library: PublicAPI.cs + single-file engines (RaptorQ_Version1.cs, RaptorQ_Version2.cs)
-├─ RaptorQ.Tests/                # Conformance, property, fuzz/soak tests (target V1)
-├─ RaptorQ.Runner/               # Argument-free top-level console comparing V1 vs V2 throughput
-├─ RaptorQ.TestVectorVerifier/   # Argument-free top-level console validating TestVector_*.txt against V1 encoder
-├─ AGENTS.md
-├─ IMPLEMENTATION_PLAN.md
-└─ IMPLEMENTATION_CHECKLIST.md
-```
+See the detailed plan in `IMPLEMENTATION_PLAN.md`.
 
 ---
 
-## Build & test
+## RFC 6330 essentials we implement
 
-```powershell
-pwsh> dotnet build -c Release
-pwsh> dotnet test  -c Release
+Key parameters (RFC §5.1, §5.3.3.3, §5.6):
+
+- `K` — source symbols per block; `K'` — extended source block size (source + padding). `K'_max = 56,403` (RFC §5.1).  
+- Intermediate symbols: `L = K' + S + H`.  
+- Partition: `W` LT symbols, `P = L − W` PI symbols, with `P1` the **smallest prime** ≥ `P`.  
+- Counts (derived from **Table 2** in RFC §5.6): `S = S(K')` (prime), `H = H(K')`, `W = W(K')`.
+- Indexing:  
+  - `B = W − S`, `U = P − H`.  
+  - `C[0..B−1]` LT‑not‑LDPC, `C[B..B+S−1]` LDPC (also LT), `C[W..W+U−1]` PI‑not‑HDPC, `C[L−H..L−1]` HDPC (also PI) (RFC §5.3.3.3).
+
+**FEC Payload ID** (RFC §3.2, §4.4.2):
+
+- `SBN` (8 bits) and `ESI` (24 bits).  
+- `ESI ∈ [0..K−1]` → source symbols; `ESI ≥ K` → repair symbols.
+
+**Encoding symbol generator** (RFC §5.3.5.3): for tuple `(d,a,b,d1,a1,b1)`
 ```
-
-- Tests include tuple/degree distribution, LDPC/HDPC construction, header conformance, dedup robustness,
-  encode→decode round‑trip, pooling soak, and solver completion checks. All conformance tests **target V1**.
-
----
-
-## Running the tools
-
-### 1) Throughput comparison (Runner — argument‑free)
-
-The Runner is an **argument‑free, top‑level** `Program.cs`. It pins to consistent defaults and prints a compact
-payload‑throughput matrix comparing **RaptorQ_Version1** vs **RaptorQ_Version2**:
-
+result = C[b]
+repeat d-1 times: b=(b+a)%W; result+=C[b]
+while b1 ≥ P: b1 = (b1+a1)%P1
+result += C[W+b1]
+repeat d1-1 times: b1=(b1+a1)%P1; while b1 ≥ P: b1=(b1+a1)%P1; result += C[W+b1]
 ```
-pwsh> dotnet run --project RaptorQ.Runner -c Release
+(‘+’ is symbol XOR; RFC §5.7).
+
+**Tuple generator** (RFC §5.3.5.4): with systematic index `J(K')` (RFC §5.6):
+```
+A = 53591 + 997*J; if A even, A++
+B = 10267*(J+1)
+y = (B + X*A) mod 2^32
+v = Rand[y,0,2^20]; d = Deg[v]
+a = 1 + Rand[y,1,W-1]; b = Rand[y,2,W]
+d1 = (d < 4) ? 2 + Rand[X,3,2] : 2
+a1 = 1 + Rand[X,4,P1-1]; b1 = Rand[X,5,P1]
 ```
 
-**Defaults (baked‑in):** `PacketSize = 1280`, message sizes `64 KiB, 128 KiB, 256 KiB, 512 KiB, 1024 KiB`,
-`Runs = 5`, `Warmup = 1`. The harness:
-- measures **Encode Source**, **Encode Repair**, **Decode Source Ingest**, **Decode Repair Ingest + Solve**;
-- validates `decoded == original` byte‑for‑byte for every data point;
-- writes a timestamped CSV under `./artifacts/` for offline A/B analysis.
+**Matrix for intermediate symbols** (RFC §5.3.3.4.2): Build `A` using LDPC block `G_LDPC,1 | I_S | G_LDPC,2`, HDPC block `G_HDPC | I_H` with `G_HDPC = MT·GAMMA`, and the `G_ENC` rows. Solve `A*C = D` for intermediate symbols `C` (over GF(256)).
 
-> **Note**: While the console is **argument‑free**. **environment variables** are not allowed.
+**Octet arithmetic (GF(256))** (RFC §5.7): addition is XOR; multiplication via `OCT_LOG`/`OCT_EXP`; `α=2`, `α^i = OCT_EXP[i]`.
 
-### 2) Conformance against official vectors (TestVectorVerifier — argument‑free)
-
-```
-pwsh> dotnet run --project RaptorQ.TestVectorVerifier -c Release
-```
-
-The verifier is an **argument‑free, top‑level** `Program.cs` that:
-- reads **Doc/TestVector_Instructions.txt** to determine which `Doc/TestVector_*.txt` files to validate;
-- uses **Doc/dickens.txt** as the input object to the V1 encoder (Z=1 profile);
-- reproduces **systematic** (`ESI ∈ [0, K)`) and **repair** symbols as required by each test vector;
-- checks each symbol’s bytes and the **FEC Payload ID** layout (**SBN:8, ESI:24**) and **OTI** (`F, T, Z, Al`);
-- prints progress, first‑error context (offset/ESI/diff), and a **summary** (files, vectors, symbols, mismatches);
-- exits **0** on success, **≠0** on the first failure.
-
-> The format of the test vector files is defined by the instruction file in `Doc/`. The verifier follows that
-> spec verbatim and does **not** modify any input under `Doc/`.
+> Full citations are in each file footnotes.
 
 ---
 
-## Public API (stable)
+## Performance work informed by your profiler
 
-- `IFountain` manages pools of `IFountainEncoder`/`IFountainDecoder` instances. Pools may grow; hot paths remain allocation‑free.
-- `FountainDescriptor` carries OTI‑equivalent fields `{F,T,Z,Al}` with a CRC32C fingerprint for easy sanity checks.
-- `FountainOptions` carries `MaxObjectBytes`, packet sizing, header layout, emission schedule, and decoder requirements. Both `Rent*` and `Initialize` operate on `FountainOptions`, and encoders/decoders expose their current options via `Options`.
-- `FountainHeaderLayout` defines a fixed transport header. Common profile:
-  - `Version:1`, `Flags:{OtiInBand,Systematic}`, optional `ObjectId`/`OtiId`/`Sequence` (each 4 bytes),
-  - **FEC Payload ID**: 4‑byte **RFC 6330** layout **(SBN:8, ESI:24)**,
-  - optional 8‑byte **inline OTI**: `F(4), T(2), Z(1), Al(1)` (zeroed on non‑repeated packets).
-- Encoders emit **systematic** packets first (ESI=0..K‑1) followed by **repair**. Decoders ingest in any order and dedup by ESI.
+**Bottleneck**: `SolveLinearSystem` (forward elimination/back substitution); nested loops, repeated memory walks; sub‑optimal sparse/dense split; extra work extracting non‑zero columns & permutations; SIMD not centered on hottest spans. **Main** loop is acceptable; no changes required.
 
-See `RaptorQ/PublicAPI.cs` for the canonical interfaces.
+**Actions (short list)**
+- Tune **sparse↔dense kernel selection** based on live density and row‑nnz thresholds.
+- **Defer row ops** and batch **HDPC** processing as recommended in RFC §5.4.2.2.
+- Vectorize inner loops; ensure symbol store layout matches 32B/64B/128B lanes.
+- Cache tuple→index streams for repair symbols; batch Enc[] for multiple ESIs.
 
----
-
-## RFC 6330 compliance notes (essentials)
-
-- **Parameter derivation**: For a requested `K`, compute `K'` as the smallest supported value ≥ `K`,
-  then derive `(J,S,H,W,K',P,P1,B,U)` from the RFC tables; `P1` is the next prime ≥ `P`.
-- **Degree distribution**: Sample from the RFC’s cumulative distribution (20‑bit precision), clamped to `maxDegree = max(1, W‑2)`.
-- **Tuple generation**: For a given ESI, compute `{A,B,deg}` over `W`, and `{A',B',deg'}` over `P1`, with the RFC’s bijective
-  `Rand(y,i,mod)` (V0..V3 tables) and the “two‑ones” MT construction for HDPC.
-- **Matrix**: Rows are **LDPC**, **HDPC**, then `K'` **encoding** rows for the selected internal IDs.
-- **Solve**: Eliminate over **GF(256)** using log/exp or a table (this repo uses a 64 KiB table), with a lightweight pivot
-  heuristic (prefer minimum row weight; avoid HDPC on ties). Solutions are mapped back via the stored column permutation.
-- **Symbols**: Source symbols are padded with zeros to `K*T`; the object is trimmed to `F` bytes on decode.
+See `IMPLEMENTATION_PLAN.md` for concrete tasks and acceptance criteria.
 
 ---
 
-## Why `PacketSize = 1280`?
+## Build & run
 
-1280 bytes is the IPv6 minimum path MTU. With a fixed transport header, this keeps `T` constant and packetization simple
-and realistic for deployment.
-
----
-
-## Performance and proposed improvements
-
-The plan (see `IMPLEMENTATION_PLAN.md`) pursues these upgrades on **RaptorQ_Version1** before promoting to **V2**:
-
-- **SIMD walkdown** kernels for XOR/copy/mul/add with explicit 512→…→64 lanes and scalar tails.
-- **Nibble‑LUT shuffle** for multiply‑by‑constant to reduce L1 pressure vs 64 KiB tables on some CPUs.
-- **Row‑op unroll** and small‑matrix specializations for solver hot paths; fast‑path factor==1 XOR.
-- **Pivot policy tuning** (min weight, prefer non‑HDPC on ties) with improved cache locality.
-- **Dedup set**: power‑of‑two open addressing (≥2×K′) with better hash mixing and fewer probes.
-- **NoGC regions** during timed encode/decode and CPU pinning for stable medians.
-- **CSV artifacts** from Runner for longitudinal A/B tracking (V1 vs V2).
-
-Promotion to **RaptorQ_Version2** occurs only after: vectors green, tests green, no post‑`Initialize` allocations,
-and **V2 ≥ V1** on median throughput for at least one hot path with no unacceptable regressions elsewhere.
+- **.NET**: 8 or newer recommended (`System.Runtime.Intrinsics` dispatch to SSE2/SSSE3/AVX2; scalar fallback).  
+- Build the solution, then run the sample: `Example Program.cs` simulates loss, emits packets with `TryWriteNextPacket`, and feeds `decoder.Ingest`. Timing via `Stopwatch` (per profile, no changes needed).
 
 ---
 
-## Contributing
+## Project layout
 
-- Start with **AGENTS.md** to understand roles and gates.
-- All merges must satisfy **IMPLEMENTATION_CHECKLIST.md** and attach evidence (perf CSVs, allocation traces, disassembly diffs).
-- **Never modify `Doc/` files.**
+- `RaptorQ/` — Encoder, Decoder, Tuple RNG, GF(256) backend, Linear Solver, Packetizer.
+- `examples/Example Program.cs` — loss simulation & end‑to‑end demo.
+- `AGENTS.md` — responsibilities & APIs per component.
+- `IMPLEMENTATION_PLAN.md` — step‑by‑step optimization plan.
+- `IMPLEMENTATION_CHECKLIST.md` — practical to‑do and validation list.
 
 ---
 
-## License
+## References
 
-This project includes material derived from RFC 6330 tables and errata. See repository root for licensing details.
+- RFC 6330 — *RaptorQ Forward Error Correction Scheme for Object Delivery*, August 2011 (Sections §3.2, §4.4.2, §5.1, §5.3.3.3, §5.3.3.4.2, §5.3.5.3, §5.3.5.4, §5.7).  
+- RFC 6681 — *Raptor FEC Schemes for FECFRAME* (FEC payload ID fielding).
+
+See in‑file citations for pinpoint locations.

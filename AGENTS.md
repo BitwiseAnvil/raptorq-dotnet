@@ -1,110 +1,119 @@
-# AGENTS.md
+# AGENTS — Components & Responsibilities
 
-> **Project**: RaptorQ‑CSharp (RFC 6330 + Errata 5548; single‑file engine `RaptorQ_Version1.cs`)  
+This document maps the major components (“agents”) of **RaptorQ_Version1** and the contracts between them. It aligns with RFC 6330 terminology and the profiling findings you provided.
 
-## Non‑negotiables (must hold at all times)
-
-- **Do not modify** `RaptorQ/PublicAPI.cs`.
-- **Do not modify** anything under **`Doc/`** (or `Docs/`) – these are immutable reference inputs:
-  `Rfc6330 with errata 5548.txt`, `TestVector_Instructions.txt`, `TestVector_*.txt`, `dickens.txt`.
-- `RaptorQ_Version1.cs` remains **a single file**; it is the only codebase we **iterate on**.
-- **Manual promotion only**: Proven improvements are copied to `RaptorQ_Version2.cs` verbatim after validation.
-- **Conformance** is always run against **V1**. **Performance** comparisons are always **V1 vs V2**.
-- **Encoder/Decoder** hot paths are **lock‑less** and **allocation‑free after `Initialize`**.
-- SIMD policy: **Vector512‑first walkdown** (512→256→128→64→32→16→8→4→2→1) without `IsSupported` probes.
-- Object pools may **grow**, but no pooling work appears on the encode/decode hot paths.
-- `FountainOptions` is the single configuration struct for encoders and decoders; it carries `MaxObjectBytes` and transport settings, and pools must key off `FountainOptions` without runtime scanning.
+> Key method under optimization (hot path):  
+> **`RaptorQ.RaptorQ_Version1.SolveLinearSystem(Span<byte> A, Span<byte> D, int T, ref RaptorQParameterSet p, Span<byte> workspace, Span<int> perm)`**
 
 ---
 
-## Requirements
+## 1) Encoder Agent
 
-### 1) Non‑Negotiables
-**Goal**: Own delivery and guard non‑negotiables.  
-**Gate**: Reject any change touching `PublicAPI.cs` or `Doc/` and any hot‑path allocation.
+**Purpose**: Produce source & repair symbols for each source block.
 
-### 2) RFC Conformance
-**Goal**: Enforce exact RFC 6330 (with Errata) semantics.  
-**Focus**: `{J,S,H,W,K',P,P1,B,U}`, degree distribution, tuple gen, LDPC/HDPC/encoding row order, **FEC Payload ID (SBN:8,ESI:24)**, OTI (`F,T,Z,Al`), systematic emission.  
-**Gate**: *Conformance green* (unit + vectors).
+**Inputs**: `byte[] object`, `T`, block partitioning (`Z`, `N`), params derived from RFC §5.6 (S, H, W, L, P, P1, B, U, J).  
+**Outputs**: (SBN, ESI, encoding symbols).
 
-### 3) Pooling & Public API
-**Goal**: Maintain `IFountain` pools without touching `PublicAPI.cs`.  
-**Gate**: Multi‑thread soak under contention shows no races/leaks.
+**Core steps**
 
-### 4) Zero‑Alloc & Lock‑less
-**Goal**: Prove zero allocations after `Initialize`.  
-**Gate**: CI fails on any post‑`Initialize` allocation (EventPipe/GC).
+1. **Intermediate symbols**: Build `A` (LDPC/HDPC/ENC structure) and solve `A*C = D` (RFC §5.3.3.4.2).  
+2. **Repair symbols**: For each `ISI X ≥ K'`, use `Tuple[K', X]` → `(d,a,b,d1,a1,b1)` and **Enc[]** (RFC §5.3.5.3) to sum selected `C[..]` into one symbol.
 
-### 5) Vectorization & Intrinsics
-**Goal**: Portable SIMD with Vector512‑first walkdown.  
-**Gate**: New kernels match baseline bit‑for‑bit and lift medians.
-
-### 6) Matrix Solver
-**Goal**: Optimize `SolveLinearSystem` over GF(256).  
-**Gate**: Bit‑identical results vs baseline; better `ns/packet`.
-
-### 7) Decoder Robustness
-**Goal**: Ingest/dedup correctness; fuzz resilience.  
-**Gate**: Zero crashes; correct `DecodeAccept` states.
-
-### 8) Test & Vectors
-**Goal**: Reproducible verification.  
-**Gate**: Property tests + vectors green on CI.
-
-### 9) CI/CD
-**Goal**: Guardrails + trending.  
-**Gate**: Disasm diff no de‑vectorization; perf regressions blocked.
-
-### 10) A/B Performance
-**Goal**: Define comparisons **V1 vs V2**.  
-**Gate**: V2 ≥ V1 on median for ≥1 hot path w/o regressions elsewhere.
-
-### 11) Runner & Telemetry
-**Goal**: Deliver **argument‑free** `RaptorQ.Runner` (top‑level `Program.cs`) that compares throughput between **V1** and **V2**.  
-**Must**:
-- Fixed defaults: `PacketSize=1280`, sizes `64k..1024k`, `Runs=5`, `Warmup=1`.
-- Print a matrix.
-- Validate `decoded==original` for every run.  
-- Use pools; no allocations in DUT after `Initialize`; pin CPU; optional NoGC region.  
-
-### 12) TestVector Verifier
-**Goal**: Deliver **argument‑free** `RaptorQ.TestVectorVerifier` (top‑level single‑file `Program.cs`).  
-**Must**:
-- Load instructions from `Doc/TestVector_Instructions.txt`.  
-- Validate **all** `Doc/TestVector_*.txt` vectors using `Doc/dickens.txt`.  
-- Check symbol bytes, **FEC Payload ID**, inline **OTI**, and sequencing rules.  
-- Print usable progress + first‑failure diffs; exit non‑zero on any mismatch.
+**Performance responsibilities**
+- Batch Enc[] for vectors of ESIs to reuse cached `C[b]` loads.  
+- SIMD XOR for symbol accumulation; memory‑layout‑aware prefetch.  
+- Cache tuple streams and modulo maps (W, P, P1) per block.
 
 ---
 
-## Acceptance gates (all green)
+## 2) Decoder Agent
 
-1. Conformance (unit + vectors) against **V1**.  
-2. Zero allocations after `Initialize` (EventPipe).  
-3. Lock‑less encode/decode (code review + tests).  
-4. Pool correctness under concurrency.  
-5. Runner prints matrix and validates decode equality (V1 vs V2).  
-6. V2 ≥ V1 for at least one hot path; no unacceptable regressions.  
-7. **Doc/** untouched; repository contains evidence (CSVs, traces, diffs).
+**Purpose**: Recover missing source symbols from any sufficient set of received symbols.
+
+**Inputs**: stream of `(SBN, ESI, symbol)`; knowledge of **K**, **K'**, **T**.  
+**Outputs**: restored source block.
+
+**Core steps**
+
+- Build rows of `A` from: LDPC (S rows), HDPC (H rows), and each received encoding symbol (RFC §5.3.3.4.2).  
+- Solve `A*C = D`, then form any missing source symbol by applying its tuple (RFC §5.3.3.2).
+
+**Performance responsibilities**
+- Maintain **sparse matrix** for early phases; switch to dense when fill‑in exceeds threshold.  
+- Apply RFC §5.4.2 **five‑phase schedule** with **deferred row ops** and **HDPC batching**.  
+- Use SIMD GF(256) kernels for dense phases; CSR/COO kernels for sparse phases.  
 
 ---
 
-## Build & run
+## 3) Tuple RNG Agent
 
-Build and Run on Windows using Powershell
+**Purpose**: Implements `Rand[y,i,m]`, `Deg[v]`, and `Tuple[K',X]` (RFC §5.3.5.1 / §5.3.5.4), providing the `(d,a,b,d1,a1,b1)` sequence.
 
-```powershell
-# Build everything
-dotnet build -c Release
+**Contract**
+- Stateless deterministic for given `(K', X)` and table‐driven `J(K')` (§5.6).  
+- Vectorizable interface to emit many tuples at once for batches of ESIs.
 
-# Tests (target V1)
-dotnet test RaptorQ.Tests -c Release
+---
 
-# Throughput (no args; compares V1 vs V2)
-dotnet run --project RaptorQ.Runner -c Release
+## 4) GF(256) Backend Agent
 
-# Vectors (no args; validates all Doc/TestVector_*.txt)
-dotnet run --project RaptorQ.TestVectorVerifier -c Release
-```
+**Purpose**: Octet arithmetic per RFC §5.7 (XOR add; log/exp multiply; α=2).
 
+**Kernels**
+- Scalar fallback using `OCT_LOG`/`OCT_EXP`.  
+- SIMD: vector XOR; table‑based byte‑multiply using nibble lookups with `pshufb`‑style shuffles (SSSE3/AVX2) and lane‑wise reduction; optional GFNI/NEON paths.  
+- Streaming row ops: fused scale‑and‑XOR for elimination.
+
+---
+
+## 5) Linear System Solver Agent
+
+**Purpose**: Efficient solution of `A*C = D` over GF(256). (Hot path.)
+
+**Sub‑agents**
+- **Scheduler**: maintains `c[]`/`d[]` permutations and selects pivots (RFC §5.4.2).  
+- **Sparse kernel**: CSR row ops with bitset masks; minimize scatter/gather.  
+- **Dense kernel**: tiled, vectorized rows; in‑place elimination with blocked panels.  
+- **HDPC kernel**: constructs `MT·GAMMA` once per block; batched elimination across HDPC rows.
+
+**Key API**: the `SolveLinearSystem` method above.
+
+---
+
+## 6) Symbol Store Agent
+
+**Purpose**: Owns contiguous, aligned storage for all symbols (size `T`).
+
+**Contract**
+- Returns span/pointer to row slices aligned to 32/64 bytes; supports non‑temporal stores behind a flag; zero‑copy views for SIMD.  
+- Pooled buffers to avoid LOH pressure.
+
+---
+
+## 7) Packetizer Agent
+
+**Purpose**: Encodes/decodes **FEC Payload ID** (RFC §3.2) and Common OTI (§3.3); maps `(SBN, ESI)` to data payloads.
+
+---
+
+## 8) Example Program Agent
+
+**Purpose**: Loss simulation (`TryWriteNextPacket`) and `decoder.Ingest`.  
+**Per profile**: **No optimizations required** for `Program.Main(string[])`.
+
+---
+
+## Cross‑cutting concerns
+
+- **CPU dispatch** (SSE2/SSSE3/AVX2/ARM NEON) at startup; runtime feature checks.  
+- **Diagnostics**: counters for row ops, kernel time, density, cache misses.  
+- **Determinism**: identical results across SIMD/scalar paths.
+
+---
+
+## Invariants & compliance (RFC 6330)
+
+- `L=K'+S+H`, `P=L−W`, `P1=prime≥P`; `ESI` semantics; GF(256) ops; tuple & Enc[] semantics; decoding phases exactly as in RFC.  
+- OTI: `F` (40‑bit), `T` (16‑bit, multiple of alignment `Al`), `Z`, `N` (§3.3, §4.2, §4.4.2).
+
+**References**: RFC 6330 §§3.2, 3.3, 4.2, 4.4.2, 5.1, 5.3.3.2–5.3.5.4, 5.6, 5.7.

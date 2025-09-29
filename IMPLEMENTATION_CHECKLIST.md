@@ -1,84 +1,59 @@
-- [x] `FountainOptions` is the sole configuration: `Rent*`/`Initialize` take it, pools key by it, and encoder/decoder expose `Options`.
-# IMPLEMENTATION_CHECKLIST.md
+# IMPLEMENTATION_CHECKLIST — RaptorQ_Version1
 
-## A. Guard rails
-- [x] `RaptorQ/PublicAPI.cs` untouched (diff check).
-- [x] `Doc/` (or `Docs/`) contents untouched (diff check) — **immutable** inputs.
-- [x] `RaptorQ_Version1.cs` remains a **single file** (no multi‑file split).
-- [x] Encoder/Decoder hot paths allocate **nothing** after `Initialize` (EventPipe/GC/ETW verification).
-- [x] Internals remain **lock‑less**; pooling is outside hot paths.
+> Use this list to track completion. All items target performance for repair symbol encoding/decoding and the linear solve while preserving RFC 6330 conformance.
 
-## B. Pooling
-- [x] Encoder/Decoder pools exist and may grow.
-- [x] `Rent*` initializes; `Return*` scrubs/queues; decoder calls `Reset()`.
-- [x] Multi‑thread soak test shows no leaks/races; pool size behaves as expected.
+## ✅ Phase 0 — Baseline & scaffolding
+- [ ] Add deterministic test vectors for multiple `K`, `K'`, `T`.
+- [ ] Micro‑benchmarks for Tuple, Enc[], sparse vs dense ops, HDPC, full solver.
+- [ ] CPU feature detection & kernel dispatch (SSE2/SSSE3/AVX2/NEON; scalar fallback).
+- [ ] Align symbol storage to 64 bytes; pooled buffers in place.
 
-## C. SIMD & hot paths
-- [x] `Simd` helpers use **Vector512→256→128→64→32→16→8→4→2→1** walkdown (no `IsSupported` checks).
-- [x] `SymbolXor`, `MultiplyAdd`, `SymbolMultiply`, solver row ops use `Simd` helpers.
-- [x] **GF(256) 64 KiB** multiply table built once and reused by encoder/decoder.
-- [x] nibble‑LUT shuffle path.
+## ⚙️ Phase 1 — GF(256) backend (RFC §5.7)
+- [ ] Implement scalar `OCT_LOG`/`OCT_EXP` multiply; XOR add.
+- [ ] Implement SIMD nibble‑table multiply (`pshufb`‑style) + fused scale‑XOR.
+- [ ] Add α‑powers generator for HDPC/GAMMA; validate vs tables.
+- [ ] Unit tests: random β, random rows; strict parity with scalar.
 
-## D. Conformance & correctness (V1)
-- [x] Unit tests: tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction.
-- [x] Property tests: encode → decode == original (trimmed to `F`) across representative `F` and `T`.
-- [x] Systematic: first `K` ESIs map to **source** symbols.
-- [x] Decoder states: `Duplicate`, `IgnoredWrongObject`, `IgnoredBadHeader`, `Accepted`, `Completed`.
-- [x] **Vectors**: `RaptorQ.TestVectorVerifier` passes for all `Doc/TestVector_*.txt` using `Doc/dickens.txt`. (Validated via Release run on 2025-09-30: 5 files, 34,404 symbols.)
+## 🚀 Phase 2 — Repair symbol encoding (Enc[])
+- [ ] Tuple cache for a window of ESIs; store `b` walks and PI indices (`<P`).
+- [ ] Batched Enc[] kernel (R=4..16 outputs at once).
+- [ ] Branchless modulo map for `P1→P` (`while (b1≥P)` elimination).
+- [ ] SIMD XOR reductions; single writeback per symbol.
+- [ ] Benchmarks: ≥2× throughput at `T ≥ 1024`.
 
-## E. Runner (V1 vs V2) — Required features
-- [x] Argument-free, top-level single-file `Program.cs`.
-- [x] Defaults baked in: (PacketSize=1280, sizes 64k..1024k, runs 5, warmup 1).
-- [x] Uses `IFountain` pool; **no allocations** in DUT after `Initialize`.
-- [x] Console output shows new improved and correct payload-throughput Console matrix for both Version 1 and Version 2.
-- [x] Verifies **decoded bytes equal original** for each size/engine; failure aborts run.
-- [x] Warm-up excluded; medians printed; CPU pinning and optional NoGC region supported.
+## 📥 Phase 3 — Decoder ingestion
+- [ ] Direct CSR/COO row build from cached tuples (no re‑derivation).
+- [ ] Precompute `G_HDPC = MT·GAMMA` once per block.
+- [ ] Defer row ops until row chosen (RFC §5.4.2.2); batch HDPC ops.
+- [ ] Zero‑allocation ingestion via pools.
 
-## F. Performance & promotion
-- [x] Baseline **V1** numbers captured; **V2** ≥ **V1** on key kernels and end‑to‑end medians.
-- [x] Allocation trace proves zero allocations after `Initialize` in encode/decode.
-- [x] Disasm review shows expected vector lowering for 512/256/128/64 kernels.
-- [x] Evidence attached to PR; promotion to `RaptorQ_Version2.cs` is a **copy‑exact** of validated V1.
+## 🧮 Phase 4 — Linear solver (`SolveLinearSystem`)
+- [ ] Implement RFC §5.4.2 phases 1–5 explicitly.
+- [ ] Hybrid sparse↔dense switch with nnz/row thresholds + hysteresis.
+- [ ] Tiled dense elimination; fused scale‑XOR; `unsafe` span indexing.
+- [ ] Lazy permutations (`c[]`, `d[]`) applied to symbol store at the end.
+- [ ] Right‑size `workspace`/`perm` based on `L`; reuse across blocks.
+- [ ] Bench: ≥1.7× decode speedup in representative scenarios.
 
-## G. Robustness
-- [x] Fuzz malformed headers & random payload sizes; decoder returns correct `DecodeAccept` codes; no crashes. 
-- [x] Dedup set sized >= 2xK'; no infinite loops in probing.
-- [x] Max object sizing respected; `Initialize` throws on invalid params only. 
+## 🧵 Phase 5 — Concurrency & streaming
+- [ ] Parallel ESIs in batches (encode).  
+- [ ] Opportunistic parallel XOR for independent row updates (decode).
+- [ ] Validate determinism across parallel and scalar paths.
 
-## H. Documentation
-- [x] `README.md` updated for public repo usage.
-- [x] `AGENTS.md` / `IMPLEMENTATION_PLAN.md` / `IMPLEMENTATION_CHECKLIST.md` at repo root reflect argument‑free tools and V1→V2 flow.
-- [x] Docstrings/comments reference **RFC 6330 + Errata 5548** as normative.
+## 🧪 Validation & compliance
+- [ ] Verify `L=K'+S+H`, `P=L−W`, `P1=prime≥P` for each block (RFC §5.3.3.3).
+- [ ] ESI semantics: `[0..K−1]` source; `≥K` repair (RFC §3.2, §4.4.2).
+- [ ] Enc[] and Tuple exactly match RFC (§5.3.5.3–§5.3.5.4).
+- [ ] GF(256) arithmetic per RFC §5.7; α=2; log/exp math.
+- [ ] Decoder phases per RFC §5.4.2; row‑op deferral observed.
+- [ ] Cross‑implementation verification; fuzzing across loss patterns.
+
+## 📄 Notes tied to profiler feedback
+- [ ] Retune sparse/dense selection logic using live metrics.
+- [ ] Streamline non‑zero extraction & permutation; avoid repeated work.
+- [ ] Ensure SIMD is applied at the hottest inner loops (elimination & Enc[]).
 
 ---
 
-
-### Change Log
-- 2025-09-28 (assistant): Refactored RaptorQ.Runner to be argument-free, emit V1 vs V2 matrix, and auto-capture CSV artifacts.
-- 2025-09-28 (assistant): Strengthened decoder dedup hashing with odd-step probing and added clustering unit test.
-
-- 2025-09-29 (assistant): Added regression tests comparing SIMD-enabled and scalar HDPC row generation and targeted multiply-in-place scenarios.
-
-- 2025-09-29 (assistant): Added nibble-LUT SIMD multiply path with vector walkdown and long-buffer regression tests.
-
-
-- 2025-09-30 (assistant): Extended SIMD multiply helpers with Vector64 stage, mirrored to V2, and reran release build/tests to confirm parity.
-
-
-- 2025-09-30 (assistant): Verified unit test coverage for tuple generator, degree sampling, FPI read/write, LDPC/HDPC construction and confirmed via dotnet test Release run (52 passing).
-
-
-- 2025-09-30 (assistant): Added randomized loss/shuffle property tests across multiple packet sizes and verified conformance via Release test run (55 passing).
-
-
-- 2025-09-30 (assistant): Added decoder header fuzz tests covering randomized loss/mutation scenarios; Release test run now includes 58 passing cases.
-
-
-- 2025-09-30 (assistant): Enforced encoder/decoder maxObjectBytes guards and added initialization guard tests covering oversize inputs.
-
-
-- 2025-09-30 (assistant): Optimized solver elimination to reuse GF(256) table rows, added singleton & normalization tests, and confirmed Release test suite (64 passing).
-
-
-- 2025-09-30 (assistant): Added FountainOptions pooling regression tests confirming encoder/decoder reuse keyed by options and reran Release suite (66 passing).
-
+### References
+- RFC 6330 — §§3.2, 4.4.2, 5.1, 5.3.3.3, 5.3.3.4.2, 5.3.5.3, 5.3.5.4, 5.6, 5.7, 5.4.2.
