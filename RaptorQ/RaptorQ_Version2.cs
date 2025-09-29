@@ -1,4 +1,3 @@
-// File: RaptorQ/RaptorQ_Version1.cs
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -12,7 +11,16 @@ public partial class RaptorQ_Version2 : IFountain
 {
     private readonly ConcurrentDictionary<FountainOptions, ConcurrentQueue<IFountainEncoder>> _encoderPool = new();
     private readonly ConcurrentDictionary<FountainOptions, ConcurrentQueue<IFountainDecoder>> _decoderPool = new();
+
+    // ========= GF(256) lookup caches =========
+    // 64 KiB multiply table (256 rows x 256 entries).
     private static byte[]? s_galoisMultiplyTable;
+
+    // New: Precomputed nibble LUTs for all 256 factors:
+    // For each factor f, we store 32 bytes: [16 for low nibble][16 for high nibble].
+    // high nibble table uses indices (nibble << 4).
+    // Total = 256 * 32 = 8192 bytes.
+    private static byte[]? s_galoisNibbleLut;
 
     public IFountainEncoder RentEncoder(in FountainOptions options)
     {
@@ -83,6 +91,7 @@ public partial class RaptorQ_Version2 : IFountain
     public static void SetSimdEnabled(bool enabled) => Simd.SetEnabled(enabled);
 
     public static bool IsSimdEnabled => Simd.IsEnabled;
+
     // =========================
     // Fountain Encoder (V1)
     // =========================
@@ -136,7 +145,8 @@ public partial class RaptorQ_Version2 : IFountain
             _headerBytes = checked(options.HeaderLayout.FixedHeaderBytes + 4); // ObjectId always present
             if (_headerBytes >= _packetSize) throw new ArgumentException("PacketSize too small for header + ObjectId.", nameof(options));
             _T = _packetSize - _headerBytes;
-            EnsureGaloisFieldMultiplyTable();
+            // Build both GF tables once (64 KiB table + nibble LUTs).
+            EnsureGaloisLookupCaches();
 
             int maxObjectBytes = options.MaxObjectBytes;
             long maxBytesRounded = ((long)maxObjectBytes + _T - 1);
@@ -365,7 +375,8 @@ public partial class RaptorQ_Version2 : IFountain
             _headerBytes = checked(options.HeaderLayout.FixedHeaderBytes + 4); // ObjectId always present
             if (_headerBytes >= _packetSize) throw new ArgumentException("PacketSize too small for header + ObjectId.", nameof(options));
             _T = _packetSize - _headerBytes;
-            EnsureGaloisFieldMultiplyTable();
+            // Build both GF tables once (64 KiB table + nibble LUTs).
+            EnsureGaloisLookupCaches();
 
             int maxObjectBytes = options.MaxObjectBytes;
             long maxBytesRounded = ((long)maxObjectBytes + _T - 1);
@@ -751,10 +762,29 @@ public partial class RaptorQ_Version2 : IFountain
         }
     }
 
+    // ========= GF(256) tables: creation & accessors =========
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static byte[] GetGaloisMultiplyTable()
     {
         return Volatile.Read(ref s_galoisMultiplyTable) ?? EnsureGaloisFieldMultiplyTable();
+    }
+
+    // New: getter for nibble LUTs (build-once).
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static byte[] GetGaloisNibbleLut()
+    {
+        return Volatile.Read(ref s_galoisNibbleLut) ?? EnsureGaloisNibbleTables();
+    }
+
+    /// <summary>
+    /// Ensures both the 64 KiB multiply table and the nibble LUTs exist.
+    /// Called during Initialize; hot paths remain allocation-free.
+    /// </summary>
+    private static void EnsureGaloisLookupCaches()
+    {
+        EnsureGaloisFieldMultiplyTable();
+        EnsureGaloisNibbleTables();
     }
 
     private static byte[] EnsureGaloisFieldMultiplyTable()
@@ -768,6 +798,36 @@ public partial class RaptorQ_Version2 : IFountain
         byte[] created = CreateGaloisFieldMultiplyTable();
         byte[]? prior = Interlocked.CompareExchange(ref s_galoisMultiplyTable, created, null);
         return prior ?? created;
+    }
+
+    // New: build nibble LUTs once (depends on multiply table rows).
+    private static byte[] EnsureGaloisNibbleTables()
+    {
+        var existing = Volatile.Read(ref s_galoisNibbleLut);
+        if (existing is not null) return existing;
+
+        // Ensure main table is available (row references depend on it).
+        EnsureGaloisFieldMultiplyTable();
+
+        // For factor f, layout is: [offset = f*32] -> 16 bytes (low nibble), 16 bytes (high nibble)
+        byte[] nibs = new byte[256 * 32];
+        ref byte baseRef = ref MemoryMarshal.GetArrayDataReference(nibs);
+
+        for (int factor = 0; factor < 256; factor++)
+        {
+            ref byte rowRef = ref GetGaloisMultiplyRow((byte)factor);
+            int offset = factor << 5; // *32
+            for (int nib = 0; nib < 16; nib++)
+            {
+                // low nibble: index nib
+                Unsafe.Add(ref baseRef, offset + nib) = Unsafe.Add(ref rowRef, nib);
+                // high nibble: index (nib << 4)
+                Unsafe.Add(ref baseRef, offset + 16 + nib) = Unsafe.Add(ref rowRef, nib << 4);
+            }
+        }
+
+        byte[]? prior = Interlocked.CompareExchange(ref s_galoisNibbleLut, nibs, null);
+        return prior ?? nibs;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -798,6 +858,21 @@ public partial class RaptorQ_Version2 : IFountain
         }
 
         return table;
+    }
+
+    // Helper: nibble-LUT refs for a given factor (low/high)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref byte GetNibbleLowRef(byte factor)
+    {
+        byte[] lut = GetGaloisNibbleLut();
+        ref byte baseRef = ref MemoryMarshal.GetArrayDataReference(lut);
+        return ref Unsafe.Add(ref baseRef, factor << 5); // *32
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref byte GetNibbleHighRef(byte factor)
+    {
+        return ref Unsafe.Add(ref GetNibbleLowRef(factor), 16);
     }
 
     // =========================
@@ -1271,6 +1346,9 @@ public partial class RaptorQ_Version2 : IFountain
         }
     }
 
+    // =========================================================
+    // Optimized solver (Gaussian elimination over GF(256))
+    // =========================================================
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static void SolveLinearSystem(Span<byte> matrix, Span<byte> rightHandSide, int symbolSize, in RaptorQParameterSet parameters, Span<byte> destination, Span<int> workspace)
     {
@@ -1315,6 +1393,10 @@ public partial class RaptorQ_Version2 : IFountain
         int hdpcStart = parameters.S;
         int hdpcEnd = parameters.S + parameters.H;
 
+        // Pointers to avoid bound checks in hot loops
+        ref byte mRef = ref MemoryMarshal.GetReference(matrix);
+        ref byte rhsRef = ref MemoryMarshal.GetReference(rightHandSide);
+
         for (int pivot = 0; pivot < totalSymbols; pivot += 1)
         {
             int pivotRow = FindPivotRow(matrix, rowStride, pivot, pivot, totalSymbols, totalSymbols, hdpcStart, hdpcEnd);
@@ -1330,6 +1412,7 @@ public partial class RaptorQ_Version2 : IFountain
             }
 
             int pivotRowOffset = pivot * rowStride;
+
             int pivotColumn = FindPivotColumn(matrix, pivotRowOffset, pivot, totalSymbols);
             if (pivotColumn < 0)
             {
@@ -1352,7 +1435,7 @@ public partial class RaptorQ_Version2 : IFountain
                 throw new InvalidOperationException("Pivot row is zero; matrix is singular.");
             }
 
-            byte pivotValue = matrix[pivotRowOffset + pivot];
+            byte pivotValue = Unsafe.Add(ref mRef, pivotRowOffset + pivot);
             if (pivotValue == 0)
             {
                 throw new InvalidOperationException("Pivot value is zero after column swap; matrix is singular.");
@@ -1366,12 +1449,9 @@ public partial class RaptorQ_Version2 : IFountain
                 SymbolMultiply(pivotSymbolSpan, inverse);
             }
 
-            int eliminationStart = 0;
-            if (pivotColumns[0] == pivot)
-            {
-                eliminationStart = 1;
-            }
+            int eliminationStart = (pivotColumns[0] == pivot) ? 1 : 0;
 
+            // Eliminate column 'pivot' in all other rows; batch column updates with 8x unroll.
             for (int row = 0; row < totalSymbols; row += 1)
             {
                 if (row == pivot)
@@ -1380,93 +1460,164 @@ public partial class RaptorQ_Version2 : IFountain
                 }
 
                 int rowOffset = row * rowStride;
-                byte factor = matrix[rowOffset + pivot];
+                byte factor = Unsafe.Add(ref mRef, rowOffset + pivot);
                 if (factor == 0)
                 {
                     continue;
                 }
 
-                matrix[rowOffset + pivot] = 0;
+                // zero the pivot column entry
+                Unsafe.Add(ref mRef, rowOffset + pivot) = 0;
 
+                // RHS: y[row] ^= factor * y[pivot]
                 Span<byte> targetSymbol = rightHandSide.Slice(row * symbolSize, symbolSize);
                 MultiplyAdd(targetSymbol, pivotSymbolSpan, factor);
 
-                int index = eliminationStart;
-                if (index >= pivotColumnCount)
+                // Matrix row: A[row, cols] ^= factor * A[pivot, cols] over sparse column set
+                if (eliminationStart >= pivotColumnCount)
                 {
                     continue;
                 }
+
+                int idx = eliminationStart;
 
                 if (factor == 1)
                 {
-                    for (; index < pivotColumnCount; index += 1)
+                    // Fast path: pure XOR against pivot row entries
+                    // Unroll by 8 columns
+                    for (; idx + 8 <= pivotColumnCount; idx += 8)
                     {
-                        int column = pivotColumns[index];
-                        byte pivotEntry = matrix[pivotRowOffset + column];
-                        if (pivotEntry == 0)
-                        {
-                            continue;
-                        }
+                        int c0 = pivotColumns[idx + 0];
+                        int c1 = pivotColumns[idx + 1];
+                        int c2 = pivotColumns[idx + 2];
+                        int c3 = pivotColumns[idx + 3];
+                        int c4 = pivotColumns[idx + 4];
+                        int c5 = pivotColumns[idx + 5];
+                        int c6 = pivotColumns[idx + 6];
+                        int c7 = pivotColumns[idx + 7];
 
-                        int elementIndex = rowOffset + column;
-                        matrix[elementIndex] = (byte)(matrix[elementIndex] ^ pivotEntry);
+                        byte v0 = Unsafe.Add(ref mRef, pivotRowOffset + c0);
+                        if (v0 != 0) Unsafe.Add(ref mRef, rowOffset + c0) ^= v0;
+
+                        byte v1 = Unsafe.Add(ref mRef, pivotRowOffset + c1);
+                        if (v1 != 0) Unsafe.Add(ref mRef, rowOffset + c1) ^= v1;
+
+                        byte v2 = Unsafe.Add(ref mRef, pivotRowOffset + c2);
+                        if (v2 != 0) Unsafe.Add(ref mRef, rowOffset + c2) ^= v2;
+
+                        byte v3 = Unsafe.Add(ref mRef, pivotRowOffset + c3);
+                        if (v3 != 0) Unsafe.Add(ref mRef, rowOffset + c3) ^= v3;
+
+                        byte v4 = Unsafe.Add(ref mRef, pivotRowOffset + c4);
+                        if (v4 != 0) Unsafe.Add(ref mRef, rowOffset + c4) ^= v4;
+
+                        byte v5 = Unsafe.Add(ref mRef, pivotRowOffset + c5);
+                        if (v5 != 0) Unsafe.Add(ref mRef, rowOffset + c5) ^= v5;
+
+                        byte v6 = Unsafe.Add(ref mRef, pivotRowOffset + c6);
+                        if (v6 != 0) Unsafe.Add(ref mRef, rowOffset + c6) ^= v6;
+
+                        byte v7 = Unsafe.Add(ref mRef, pivotRowOffset + c7);
+                        if (v7 != 0) Unsafe.Add(ref mRef, rowOffset + c7) ^= v7;
+                    }
+
+                    for (; idx < pivotColumnCount; idx += 1)
+                    {
+                        int c = pivotColumns[idx];
+                        byte pv = Unsafe.Add(ref mRef, pivotRowOffset + c);
+                        if (pv != 0)
+                        {
+                            Unsafe.Add(ref mRef, rowOffset + c) ^= pv;
+                        }
                     }
 
                     continue;
                 }
 
+                // General path: multiply each pivot entry by factor, then XOR.
                 ref byte factorRow = ref GetGaloisMultiplyRow(factor);
-                int vectorizedEnd = pivotColumnCount - 4;
-                for (; index <= vectorizedEnd; index += 4)
+
+                for (; idx + 8 <= pivotColumnCount; idx += 8)
                 {
-                    int column0 = pivotColumns[index + 0];
-                    byte entry0 = matrix[pivotRowOffset + column0];
-                    if (entry0 != 0)
+                    int c0 = pivotColumns[idx + 0];
+                    byte e0 = Unsafe.Add(ref mRef, pivotRowOffset + c0);
+                    if (e0 != 0)
                     {
-                        int elementIndex0 = rowOffset + column0;
-                        matrix[elementIndex0] = (byte)(matrix[elementIndex0] ^ Unsafe.Add(ref factorRow, (int)entry0));
+                        int i0 = rowOffset + c0;
+                        Unsafe.Add(ref mRef, i0) ^= Unsafe.Add(ref factorRow, e0);
                     }
 
-                    int column1 = pivotColumns[index + 1];
-                    byte entry1 = matrix[pivotRowOffset + column1];
-                    if (entry1 != 0)
+                    int c1 = pivotColumns[idx + 1];
+                    byte e1 = Unsafe.Add(ref mRef, pivotRowOffset + c1);
+                    if (e1 != 0)
                     {
-                        int elementIndex1 = rowOffset + column1;
-                        matrix[elementIndex1] = (byte)(matrix[elementIndex1] ^ Unsafe.Add(ref factorRow, (int)entry1));
+                        int i1 = rowOffset + c1;
+                        Unsafe.Add(ref mRef, i1) ^= Unsafe.Add(ref factorRow, e1);
                     }
 
-                    int column2 = pivotColumns[index + 2];
-                    byte entry2 = matrix[pivotRowOffset + column2];
-                    if (entry2 != 0)
+                    int c2 = pivotColumns[idx + 2];
+                    byte e2 = Unsafe.Add(ref mRef, pivotRowOffset + c2);
+                    if (e2 != 0)
                     {
-                        int elementIndex2 = rowOffset + column2;
-                        matrix[elementIndex2] = (byte)(matrix[elementIndex2] ^ Unsafe.Add(ref factorRow, (int)entry2));
+                        int i2 = rowOffset + c2;
+                        Unsafe.Add(ref mRef, i2) ^= Unsafe.Add(ref factorRow, e2);
                     }
 
-                    int column3 = pivotColumns[index + 3];
-                    byte entry3 = matrix[pivotRowOffset + column3];
-                    if (entry3 != 0)
+                    int c3 = pivotColumns[idx + 3];
+                    byte e3 = Unsafe.Add(ref mRef, pivotRowOffset + c3);
+                    if (e3 != 0)
                     {
-                        int elementIndex3 = rowOffset + column3;
-                        matrix[elementIndex3] = (byte)(matrix[elementIndex3] ^ Unsafe.Add(ref factorRow, (int)entry3));
+                        int i3 = rowOffset + c3;
+                        Unsafe.Add(ref mRef, i3) ^= Unsafe.Add(ref factorRow, e3);
+                    }
+
+                    int c4 = pivotColumns[idx + 4];
+                    byte e4 = Unsafe.Add(ref mRef, pivotRowOffset + c4);
+                    if (e4 != 0)
+                    {
+                        int i4 = rowOffset + c4;
+                        Unsafe.Add(ref mRef, i4) ^= Unsafe.Add(ref factorRow, e4);
+                    }
+
+                    int c5 = pivotColumns[idx + 5];
+                    byte e5 = Unsafe.Add(ref mRef, pivotRowOffset + c5);
+                    if (e5 != 0)
+                    {
+                        int i5 = rowOffset + c5;
+                        Unsafe.Add(ref mRef, i5) ^= Unsafe.Add(ref factorRow, e5);
+                    }
+
+                    int c6 = pivotColumns[idx + 6];
+                    byte e6 = Unsafe.Add(ref mRef, pivotRowOffset + c6);
+                    if (e6 != 0)
+                    {
+                        int i6 = rowOffset + c6;
+                        Unsafe.Add(ref mRef, i6) ^= Unsafe.Add(ref factorRow, e6);
+                    }
+
+                    int c7 = pivotColumns[idx + 7];
+                    byte e7 = Unsafe.Add(ref mRef, pivotRowOffset + c7);
+                    if (e7 != 0)
+                    {
+                        int i7 = rowOffset + c7;
+                        Unsafe.Add(ref mRef, i7) ^= Unsafe.Add(ref factorRow, e7);
                     }
                 }
 
-                for (; index < pivotColumnCount; index += 1)
+                for (; idx < pivotColumnCount; idx += 1)
                 {
-                    int column = pivotColumns[index];
-                    byte pivotEntry = matrix[pivotRowOffset + column];
-                    if (pivotEntry == 0)
+                    int c = pivotColumns[idx];
+                    byte pv = Unsafe.Add(ref mRef, pivotRowOffset + c);
+                    if (pv != 0)
                     {
-                        continue;
+                        int i = rowOffset + c;
+                        Unsafe.Add(ref mRef, i) ^= Unsafe.Add(ref factorRow, pv);
                     }
-
-                    int elementIndex = rowOffset + column;
-                    matrix[elementIndex] = (byte)(matrix[elementIndex] ^ Unsafe.Add(ref factorRow, (int)pivotEntry));
                 }
             }
         }
 
+        // Apply column permutation to RHS into destination
         for (int row = 0; row < totalSymbols; row += 1)
         {
             int columnIndex = columnPermutation[row];
@@ -1516,7 +1667,7 @@ public partial class RaptorQ_Version2 : IFountain
                     bestWeight = weight;
                     bestIsHdpc = isHdpc;
 
-                    // Best possible: weight==1 and non-HDPC � no need to keep scanning
+                    // Best possible: weight==1 and non-HDPC — no need to keep scanning
                     if (bestWeight == 1 && !bestIsHdpc)
                         return bestRow;
                 }
@@ -1599,42 +1750,44 @@ public partial class RaptorQ_Version2 : IFountain
         ref byte inverseRow = ref GetGaloisMultiplyRow(inverse);
 
         int index = 1;
-        int vectorizedEnd = count - 4;
-        for (; index <= vectorizedEnd; index += 4)
+
+        // Unroll by 8 entries
+        for (; index + 8 <= count; index += 8)
         {
-            int column0 = columns[index + 0];
-            int elementIndex0 = rowOffset + column0;
-            byte value0 = matrix[elementIndex0];
-            if (value0 != 0)
-            {
-                matrix[elementIndex0] = Unsafe.Add(ref inverseRow, (int)value0);
-            }
+            int c0 = columns[index + 0];
+            int i0 = rowOffset + c0;
+            byte v0 = matrix[i0]; if (v0 != 0) matrix[i0] = Unsafe.Add(ref inverseRow, v0);
 
-            int column1 = columns[index + 1];
-            int elementIndex1 = rowOffset + column1;
-            byte value1 = matrix[elementIndex1];
-            if (value1 != 0)
-            {
-                matrix[elementIndex1] = Unsafe.Add(ref inverseRow, (int)value1);
-            }
+            int c1 = columns[index + 1];
+            int i1 = rowOffset + c1;
+            byte v1 = matrix[i1]; if (v1 != 0) matrix[i1] = Unsafe.Add(ref inverseRow, v1);
 
-            int column2 = columns[index + 2];
-            int elementIndex2 = rowOffset + column2;
-            byte value2 = matrix[elementIndex2];
-            if (value2 != 0)
-            {
-                matrix[elementIndex2] = Unsafe.Add(ref inverseRow, (int)value2);
-            }
+            int c2 = columns[index + 2];
+            int i2 = rowOffset + c2;
+            byte v2 = matrix[i2]; if (v2 != 0) matrix[i2] = Unsafe.Add(ref inverseRow, v2);
 
-            int column3 = columns[index + 3];
-            int elementIndex3 = rowOffset + column3;
-            byte value3 = matrix[elementIndex3];
-            if (value3 != 0)
-            {
-                matrix[elementIndex3] = Unsafe.Add(ref inverseRow, (int)value3);
-            }
+            int c3 = columns[index + 3];
+            int i3 = rowOffset + c3;
+            byte v3 = matrix[i3]; if (v3 != 0) matrix[i3] = Unsafe.Add(ref inverseRow, v3);
+
+            int c4 = columns[index + 4];
+            int i4 = rowOffset + c4;
+            byte v4 = matrix[i4]; if (v4 != 0) matrix[i4] = Unsafe.Add(ref inverseRow, v4);
+
+            int c5 = columns[index + 5];
+            int i5 = rowOffset + c5;
+            byte v5 = matrix[i5]; if (v5 != 0) matrix[i5] = Unsafe.Add(ref inverseRow, v5);
+
+            int c6 = columns[index + 6];
+            int i6 = rowOffset + c6;
+            byte v6 = matrix[i6]; if (v6 != 0) matrix[i6] = Unsafe.Add(ref inverseRow, v6);
+
+            int c7 = columns[index + 7];
+            int i7 = rowOffset + c7;
+            byte v7 = matrix[i7]; if (v7 != 0) matrix[i7] = Unsafe.Add(ref inverseRow, v7);
         }
 
+        // Remainder (by 1)
         for (; index < count; index += 1)
         {
             int column = columns[index];
@@ -2325,6 +2478,9 @@ public partial class RaptorQ_Version2 : IFountain
             }
         }
 
+        // ==============================================
+        // MulAddByConst optimized: precomputed nibble LUTs
+        // ==============================================
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         internal static void MulAddByConst(Span<byte> destination, ReadOnlySpan<byte> source, byte factor)
         {
@@ -2333,7 +2489,8 @@ public partial class RaptorQ_Version2 : IFountain
                 throw new ArgumentException("Destination and source spans must have identical lengths.", nameof(source));
             }
 
-            if (factor == 0 || destination.IsEmpty)
+            int length = destination.Length;
+            if (factor == 0 || length == 0)
             {
                 return;
             }
@@ -2344,131 +2501,121 @@ public partial class RaptorQ_Version2 : IFountain
                 return;
             }
 
-            byte[] table = GetGaloisMultiplyTable();
-            ref byte rowRef = ref table[factor << 8];
             ref byte dstRef = ref MemoryMarshal.GetReference(destination);
             ref byte srcRef = ref MemoryMarshal.GetReference(source);
-            int length = destination.Length;
+
+            // Load factor-specific nibble LUTs once (precomputed during Initialize)
+            ref byte lowRef = ref GetNibbleLowRef(factor);
+            ref byte highRef = ref GetNibbleHighRef(factor);
+
             int offset = 0;
-
-            Span<byte> lowNibble = stackalloc byte[16];
-            Span<byte> highNibble = stackalloc byte[16];
-            Span<byte> lowReplicated = stackalloc byte[64];
-            Span<byte> highReplicated = stackalloc byte[64];
-            PrepareNibbleTables(ref rowRef, lowNibble, highNibble, lowReplicated, highReplicated);
-
-            ref byte lowScalarRef = ref MemoryMarshal.GetReference(lowNibble);
-            ref byte highScalarRef = ref MemoryMarshal.GetReference(highNibble);
 
             if (IsEnabled)
             {
-                ref byte lowRepRef = ref MemoryMarshal.GetReference(lowReplicated);
-                ref byte highRepRef = ref MemoryMarshal.GetReference(highReplicated);
+                // Create register-replicated LUT vectors (no temp buffers)
+                var low128 = Vector128.LoadUnsafe(ref lowRef);
+                var high128 = Vector128.LoadUnsafe(ref highRef);
 
-                var nibbleMask512 = Vector512.Create((byte)0x0F);
-                var lowLut512 = Vector512.LoadUnsafe(ref lowRepRef);
-                var highLut512 = Vector512.LoadUnsafe(ref highRepRef);
+                var low256 = Vector256.Create(low128, low128);
+                var high256 = Vector256.Create(high128, high128);
+
+                var low512 = Vector512.Create(low256, low256);
+                var high512 = Vector512.Create(high256, high256);
+
+                var mask128 = Vector128.Create((byte)0x0F);
+                var mask256 = Vector256.Create(mask128, mask128);
+                var mask512 = Vector512.Create(mask256, mask256);
 
                 for (; offset <= length - Vector512<byte>.Count; offset += Vector512<byte>.Count)
                 {
-                    var srcVec = Vector512.LoadUnsafe(ref srcRef, (nuint)offset);
-                    var dstVec = Vector512.LoadUnsafe(ref dstRef, (nuint)offset);
-                    var multiplied = MultiplyVector(srcVec, lowLut512, highLut512, nibbleMask512);
-                    Vector512.StoreUnsafe(dstVec ^ multiplied, ref dstRef, (nuint)offset);
+                    var s = Vector512.LoadUnsafe(ref srcRef, (nuint)offset);
+                    var d = Vector512.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var m = MultiplyVector(s, low512, high512, mask512);
+                    Vector512.StoreUnsafe(d ^ m, ref dstRef, (nuint)offset);
                 }
-
-                var nibbleMask256 = Vector256.Create((byte)0x0F);
-                var lowLut256 = Vector256.LoadUnsafe(ref lowRepRef);
-                var highLut256 = Vector256.LoadUnsafe(ref highRepRef);
 
                 for (; offset <= length - Vector256<byte>.Count; offset += Vector256<byte>.Count)
                 {
-                    var srcVec = Vector256.LoadUnsafe(ref srcRef, (nuint)offset);
-                    var dstVec = Vector256.LoadUnsafe(ref dstRef, (nuint)offset);
-                    var multiplied = MultiplyVector(srcVec, lowLut256, highLut256, nibbleMask256);
-                    Vector256.StoreUnsafe(dstVec ^ multiplied, ref dstRef, (nuint)offset);
+                    var s = Vector256.LoadUnsafe(ref srcRef, (nuint)offset);
+                    var d = Vector256.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var m = MultiplyVector(s, low256, high256, mask256);
+                    Vector256.StoreUnsafe(d ^ m, ref dstRef, (nuint)offset);
                 }
-
-                var nibbleMask128 = Vector128.Create((byte)0x0F);
-                var lowLut128 = Vector128.LoadUnsafe(ref lowRepRef);
-                var highLut128 = Vector128.LoadUnsafe(ref highRepRef);
 
                 for (; offset <= length - Vector128<byte>.Count; offset += Vector128<byte>.Count)
                 {
-                    var srcVec = Vector128.LoadUnsafe(ref srcRef, (nuint)offset);
-                    var dstVec = Vector128.LoadUnsafe(ref dstRef, (nuint)offset);
-                    var multiplied = MultiplyVector(srcVec, lowLut128, highLut128, nibbleMask128);
-                    Vector128.StoreUnsafe(dstVec ^ multiplied, ref dstRef, (nuint)offset);
+                    var s = Vector128.LoadUnsafe(ref srcRef, (nuint)offset);
+                    var d = Vector128.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var m = MultiplyVector(s, low128, high128, mask128);
+                    Vector128.StoreUnsafe(d ^ m, ref dstRef, (nuint)offset);
                 }
 
                 for (; offset <= length - Vector64<byte>.Count; offset += Vector64<byte>.Count)
                 {
-                    var srcVec = Vector64.LoadUnsafe(ref srcRef, (nuint)offset);
-                    var dstVec = Vector64.LoadUnsafe(ref dstRef, (nuint)offset);
-                    var multiplied = MultiplyVector(srcVec, lowLut128, highLut128, nibbleMask128);
-                    Vector64.StoreUnsafe(dstVec ^ multiplied, ref dstRef, (nuint)offset);
+                    var s = Vector64.LoadUnsafe(ref srcRef, (nuint)offset);
+                    var d = Vector64.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var m = MultiplyVector(s, low128, high128, mask128);
+                    Vector64.StoreUnsafe(d ^ m, ref dstRef, (nuint)offset);
                 }
+            }
+
+            // Scalar tail: unrolled 16/8/4/2/1
+            for (; offset <= length - 16; offset += 16)
+            {
+                Unsafe.Add(ref dstRef, (nint)(offset + 0)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 0)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 1)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 1)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 2)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 2)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 3)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 3)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 4)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 4)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 5)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 5)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 6)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 6)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 7)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 7)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 8)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 8)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 9)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 9)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 10)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 10)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 11)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 11)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 12)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 12)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 13)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 13)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 14)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 14)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 15)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 15)), ref lowRef, ref highRef);
             }
 
             for (; offset <= length - 8; offset += 8)
             {
-                byte s0 = Unsafe.Add(ref srcRef, (nint)(offset + 0));
-                Unsafe.Add(ref dstRef, (nint)(offset + 0)) ^= MultiplyScalar(s0, ref lowScalarRef, ref highScalarRef);
-
-                byte s1 = Unsafe.Add(ref srcRef, (nint)(offset + 1));
-                Unsafe.Add(ref dstRef, (nint)(offset + 1)) ^= MultiplyScalar(s1, ref lowScalarRef, ref highScalarRef);
-
-                byte s2 = Unsafe.Add(ref srcRef, (nint)(offset + 2));
-                Unsafe.Add(ref dstRef, (nint)(offset + 2)) ^= MultiplyScalar(s2, ref lowScalarRef, ref highScalarRef);
-
-                byte s3 = Unsafe.Add(ref srcRef, (nint)(offset + 3));
-                Unsafe.Add(ref dstRef, (nint)(offset + 3)) ^= MultiplyScalar(s3, ref lowScalarRef, ref highScalarRef);
-
-                byte s4 = Unsafe.Add(ref srcRef, (nint)(offset + 4));
-                Unsafe.Add(ref dstRef, (nint)(offset + 4)) ^= MultiplyScalar(s4, ref lowScalarRef, ref highScalarRef);
-
-                byte s5 = Unsafe.Add(ref srcRef, (nint)(offset + 5));
-                Unsafe.Add(ref dstRef, (nint)(offset + 5)) ^= MultiplyScalar(s5, ref lowScalarRef, ref highScalarRef);
-
-                byte s6 = Unsafe.Add(ref srcRef, (nint)(offset + 6));
-                Unsafe.Add(ref dstRef, (nint)(offset + 6)) ^= MultiplyScalar(s6, ref lowScalarRef, ref highScalarRef);
-
-                byte s7 = Unsafe.Add(ref srcRef, (nint)(offset + 7));
-                Unsafe.Add(ref dstRef, (nint)(offset + 7)) ^= MultiplyScalar(s7, ref lowScalarRef, ref highScalarRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 0)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 0)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 1)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 1)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 2)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 2)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 3)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 3)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 4)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 4)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 5)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 5)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 6)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 6)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 7)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 7)), ref lowRef, ref highRef);
             }
 
             for (; offset <= length - 4; offset += 4)
             {
-                byte s0 = Unsafe.Add(ref srcRef, (nint)(offset + 0));
-                Unsafe.Add(ref dstRef, (nint)(offset + 0)) ^= MultiplyScalar(s0, ref lowScalarRef, ref highScalarRef);
-
-                byte s1 = Unsafe.Add(ref srcRef, (nint)(offset + 1));
-                Unsafe.Add(ref dstRef, (nint)(offset + 1)) ^= MultiplyScalar(s1, ref lowScalarRef, ref highScalarRef);
-
-                byte s2 = Unsafe.Add(ref srcRef, (nint)(offset + 2));
-                Unsafe.Add(ref dstRef, (nint)(offset + 2)) ^= MultiplyScalar(s2, ref lowScalarRef, ref highScalarRef);
-
-                byte s3 = Unsafe.Add(ref srcRef, (nint)(offset + 3));
-                Unsafe.Add(ref dstRef, (nint)(offset + 3)) ^= MultiplyScalar(s3, ref lowScalarRef, ref highScalarRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 0)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 0)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 1)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 1)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 2)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 2)), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 3)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 3)), ref lowRef, ref highRef);
             }
 
             if (offset <= length - 2)
             {
-                byte s0 = Unsafe.Add(ref srcRef, (nint)offset);
-                Unsafe.Add(ref dstRef, (nint)offset) ^= MultiplyScalar(s0, ref lowScalarRef, ref highScalarRef);
-
-                byte s1 = Unsafe.Add(ref srcRef, (nint)(offset + 1));
-                Unsafe.Add(ref dstRef, (nint)(offset + 1)) ^= MultiplyScalar(s1, ref lowScalarRef, ref highScalarRef);
+                Unsafe.Add(ref dstRef, (nint)offset) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)offset), ref lowRef, ref highRef);
+                Unsafe.Add(ref dstRef, (nint)(offset + 1)) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)(offset + 1)), ref lowRef, ref highRef);
                 offset += 2;
             }
 
-            for (; offset < length; offset += 1)
+            for (; offset < length; offset++)
             {
-                byte value = Unsafe.Add(ref srcRef, (nint)offset);
-                Unsafe.Add(ref dstRef, (nint)offset) ^= MultiplyScalar(value, ref lowScalarRef, ref highScalarRef);
+                Unsafe.Add(ref dstRef, (nint)offset) ^= MultiplyScalar(Unsafe.Add(ref srcRef, (nint)offset), ref lowRef, ref highRef);
             }
         }
 
+        // ==============================================
+        // MulInPlace optimized: precomputed nibble LUTs
+        // ==============================================
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         internal static void MulInPlace(Span<byte> destination, byte factor)
         {
@@ -2488,156 +2635,110 @@ public partial class RaptorQ_Version2 : IFountain
                 return;
             }
 
-            byte[] table = GetGaloisMultiplyTable();
-            ref byte rowRef = ref table[factor << 8];
             ref byte dstRef = ref MemoryMarshal.GetReference(destination);
             int length = destination.Length;
             int offset = 0;
 
-            Span<byte> lowNibble = stackalloc byte[16];
-            Span<byte> highNibble = stackalloc byte[16];
-            Span<byte> lowReplicated = stackalloc byte[64];
-            Span<byte> highReplicated = stackalloc byte[64];
-            PrepareNibbleTables(ref rowRef, lowNibble, highNibble, lowReplicated, highReplicated);
-
-            ref byte lowScalarRef = ref MemoryMarshal.GetReference(lowNibble);
-            ref byte highScalarRef = ref MemoryMarshal.GetReference(highNibble);
+            // Load factor-specific nibble LUTs once
+            ref byte lowRef = ref GetNibbleLowRef(factor);
+            ref byte highRef = ref GetNibbleHighRef(factor);
 
             if (IsEnabled)
             {
-                ref byte lowRepRef = ref MemoryMarshal.GetReference(lowReplicated);
-                ref byte highRepRef = ref MemoryMarshal.GetReference(highReplicated);
+                var low128 = Vector128.LoadUnsafe(ref lowRef);
+                var high128 = Vector128.LoadUnsafe(ref highRef);
 
-                var nibbleMask512 = Vector512.Create((byte)0x0F);
-                var lowLut512 = Vector512.LoadUnsafe(ref lowRepRef);
-                var highLut512 = Vector512.LoadUnsafe(ref highRepRef);
+                var low256 = Vector256.Create(low128, low128);
+                var high256 = Vector256.Create(high128, high128);
+
+                var low512 = Vector512.Create(low256, low256);
+                var high512 = Vector512.Create(high256, high256);
+
+                var mask128 = Vector128.Create((byte)0x0F);
+                var mask256 = Vector256.Create(mask128, mask128);
+                var mask512 = Vector512.Create(mask256, mask256);
 
                 for (; offset <= length - Vector512<byte>.Count; offset += Vector512<byte>.Count)
                 {
-                    var dstVec = Vector512.LoadUnsafe(ref dstRef, (nuint)offset);
-                    var multiplied = MultiplyVector(dstVec, lowLut512, highLut512, nibbleMask512);
-                    Vector512.StoreUnsafe(multiplied, ref dstRef, (nuint)offset);
+                    var d = Vector512.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var m = MultiplyVector(d, low512, high512, mask512);
+                    Vector512.StoreUnsafe(m, ref dstRef, (nuint)offset);
                 }
-
-                var nibbleMask256 = Vector256.Create((byte)0x0F);
-                var lowLut256 = Vector256.LoadUnsafe(ref lowRepRef);
-                var highLut256 = Vector256.LoadUnsafe(ref highRepRef);
 
                 for (; offset <= length - Vector256<byte>.Count; offset += Vector256<byte>.Count)
                 {
-                    var dstVec = Vector256.LoadUnsafe(ref dstRef, (nuint)offset);
-                    var multiplied = MultiplyVector(dstVec, lowLut256, highLut256, nibbleMask256);
-                    Vector256.StoreUnsafe(multiplied, ref dstRef, (nuint)offset);
+                    var d = Vector256.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var m = MultiplyVector(d, low256, high256, mask256);
+                    Vector256.StoreUnsafe(m, ref dstRef, (nuint)offset);
                 }
-
-                var nibbleMask128 = Vector128.Create((byte)0x0F);
-                var lowLut128 = Vector128.LoadUnsafe(ref lowRepRef);
-                var highLut128 = Vector128.LoadUnsafe(ref highRepRef);
 
                 for (; offset <= length - Vector128<byte>.Count; offset += Vector128<byte>.Count)
                 {
-                    var dstVec = Vector128.LoadUnsafe(ref dstRef, (nuint)offset);
-                    var multiplied = MultiplyVector(dstVec, lowLut128, highLut128, nibbleMask128);
-                    Vector128.StoreUnsafe(multiplied, ref dstRef, (nuint)offset);
+                    var d = Vector128.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var m = MultiplyVector(d, low128, high128, mask128);
+                    Vector128.StoreUnsafe(m, ref dstRef, (nuint)offset);
                 }
 
                 for (; offset <= length - Vector64<byte>.Count; offset += Vector64<byte>.Count)
                 {
-                    var dstVec = Vector64.LoadUnsafe(ref dstRef, (nuint)offset);
-                    var multiplied = MultiplyVector(dstVec, lowLut128, highLut128, nibbleMask128);
-                    Vector64.StoreUnsafe(multiplied, ref dstRef, (nuint)offset);
+                    var d = Vector64.LoadUnsafe(ref dstRef, (nuint)offset);
+                    var m = MultiplyVector(d, low128, high128, mask128);
+                    Vector64.StoreUnsafe(m, ref dstRef, (nuint)offset);
                 }
+            }
+
+            // Scalar tail: unrolled 16/8/4/2/1
+            for (; offset <= length - 16; offset += 16)
+            {
+                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)(offset + 0)); d0 = MultiplyScalar(d0, ref lowRef, ref highRef);
+                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1)); d1 = MultiplyScalar(d1, ref lowRef, ref highRef);
+                ref byte d2 = ref Unsafe.Add(ref dstRef, (nint)(offset + 2)); d2 = MultiplyScalar(d2, ref lowRef, ref highRef);
+                ref byte d3 = ref Unsafe.Add(ref dstRef, (nint)(offset + 3)); d3 = MultiplyScalar(d3, ref lowRef, ref highRef);
+                ref byte d4 = ref Unsafe.Add(ref dstRef, (nint)(offset + 4)); d4 = MultiplyScalar(d4, ref lowRef, ref highRef);
+                ref byte d5 = ref Unsafe.Add(ref dstRef, (nint)(offset + 5)); d5 = MultiplyScalar(d5, ref lowRef, ref highRef);
+                ref byte d6 = ref Unsafe.Add(ref dstRef, (nint)(offset + 6)); d6 = MultiplyScalar(d6, ref lowRef, ref highRef);
+                ref byte d7 = ref Unsafe.Add(ref dstRef, (nint)(offset + 7)); d7 = MultiplyScalar(d7, ref lowRef, ref highRef);
+                ref byte d8 = ref Unsafe.Add(ref dstRef, (nint)(offset + 8)); d8 = MultiplyScalar(d8, ref lowRef, ref highRef);
+                ref byte d9 = ref Unsafe.Add(ref dstRef, (nint)(offset + 9)); d9 = MultiplyScalar(d9, ref lowRef, ref highRef);
+                ref byte dA = ref Unsafe.Add(ref dstRef, (nint)(offset + 10)); dA = MultiplyScalar(dA, ref lowRef, ref highRef);
+                ref byte dB = ref Unsafe.Add(ref dstRef, (nint)(offset + 11)); dB = MultiplyScalar(dB, ref lowRef, ref highRef);
+                ref byte dC = ref Unsafe.Add(ref dstRef, (nint)(offset + 12)); dC = MultiplyScalar(dC, ref lowRef, ref highRef);
+                ref byte dD = ref Unsafe.Add(ref dstRef, (nint)(offset + 13)); dD = MultiplyScalar(dD, ref lowRef, ref highRef);
+                ref byte dE = ref Unsafe.Add(ref dstRef, (nint)(offset + 14)); dE = MultiplyScalar(dE, ref lowRef, ref highRef);
+                ref byte dF = ref Unsafe.Add(ref dstRef, (nint)(offset + 15)); dF = MultiplyScalar(dF, ref lowRef, ref highRef);
             }
 
             for (; offset <= length - 8; offset += 8)
             {
-                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)(offset + 0));
-                byte v0 = d0;
-                d0 = MultiplyScalar(v0, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1));
-                byte v1 = d1;
-                d1 = MultiplyScalar(v1, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d2 = ref Unsafe.Add(ref dstRef, (nint)(offset + 2));
-                byte v2 = d2;
-                d2 = MultiplyScalar(v2, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d3 = ref Unsafe.Add(ref dstRef, (nint)(offset + 3));
-                byte v3 = d3;
-                d3 = MultiplyScalar(v3, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d4 = ref Unsafe.Add(ref dstRef, (nint)(offset + 4));
-                byte v4 = d4;
-                d4 = MultiplyScalar(v4, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d5 = ref Unsafe.Add(ref dstRef, (nint)(offset + 5));
-                byte v5 = d5;
-                d5 = MultiplyScalar(v5, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d6 = ref Unsafe.Add(ref dstRef, (nint)(offset + 6));
-                byte v6 = d6;
-                d6 = MultiplyScalar(v6, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d7 = ref Unsafe.Add(ref dstRef, (nint)(offset + 7));
-                byte v7 = d7;
-                d7 = MultiplyScalar(v7, ref lowScalarRef, ref highScalarRef);
+                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)(offset + 0)); d0 = MultiplyScalar(d0, ref lowRef, ref highRef);
+                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1)); d1 = MultiplyScalar(d1, ref lowRef, ref highRef);
+                ref byte d2 = ref Unsafe.Add(ref dstRef, (nint)(offset + 2)); d2 = MultiplyScalar(d2, ref lowRef, ref highRef);
+                ref byte d3 = ref Unsafe.Add(ref dstRef, (nint)(offset + 3)); d3 = MultiplyScalar(d3, ref lowRef, ref highRef);
+                ref byte d4 = ref Unsafe.Add(ref dstRef, (nint)(offset + 4)); d4 = MultiplyScalar(d4, ref lowRef, ref highRef);
+                ref byte d5 = ref Unsafe.Add(ref dstRef, (nint)(offset + 5)); d5 = MultiplyScalar(d5, ref lowRef, ref highRef);
+                ref byte d6 = ref Unsafe.Add(ref dstRef, (nint)(offset + 6)); d6 = MultiplyScalar(d6, ref lowRef, ref highRef);
+                ref byte d7 = ref Unsafe.Add(ref dstRef, (nint)(offset + 7)); d7 = MultiplyScalar(d7, ref lowRef, ref highRef);
             }
 
             for (; offset <= length - 4; offset += 4)
             {
-                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)(offset + 0));
-                byte v0 = d0;
-                d0 = MultiplyScalar(v0, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1));
-                byte v1 = d1;
-                d1 = MultiplyScalar(v1, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d2 = ref Unsafe.Add(ref dstRef, (nint)(offset + 2));
-                byte v2 = d2;
-                d2 = MultiplyScalar(v2, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d3 = ref Unsafe.Add(ref dstRef, (nint)(offset + 3));
-                byte v3 = d3;
-                d3 = MultiplyScalar(v3, ref lowScalarRef, ref highScalarRef);
+                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)(offset + 0)); d0 = MultiplyScalar(d0, ref lowRef, ref highRef);
+                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1)); d1 = MultiplyScalar(d1, ref lowRef, ref highRef);
+                ref byte d2 = ref Unsafe.Add(ref dstRef, (nint)(offset + 2)); d2 = MultiplyScalar(d2, ref lowRef, ref highRef);
+                ref byte d3 = ref Unsafe.Add(ref dstRef, (nint)(offset + 3)); d3 = MultiplyScalar(d3, ref lowRef, ref highRef);
             }
 
             if (offset <= length - 2)
             {
-                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)offset);
-                byte v0 = d0;
-                d0 = MultiplyScalar(v0, ref lowScalarRef, ref highScalarRef);
-
-                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1));
-                byte v1 = d1;
-                d1 = MultiplyScalar(v1, ref lowScalarRef, ref highScalarRef);
+                ref byte d0 = ref Unsafe.Add(ref dstRef, (nint)offset); d0 = MultiplyScalar(d0, ref lowRef, ref highRef);
+                ref byte d1 = ref Unsafe.Add(ref dstRef, (nint)(offset + 1)); d1 = MultiplyScalar(d1, ref lowRef, ref highRef);
                 offset += 2;
             }
 
             for (; offset < length; offset += 1)
             {
-                ref byte target = ref Unsafe.Add(ref dstRef, (nint)offset);
-                byte value = target;
-                target = MultiplyScalar(value, ref lowScalarRef, ref highScalarRef);
-            }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void PrepareNibbleTables(ref byte rowRef, Span<byte> lowNibble, Span<byte> highNibble, Span<byte> lowReplicated, Span<byte> highReplicated)
-        {
-            for (int nibble = 0; nibble < 16; nibble++)
-            {
-                byte lowValue = Unsafe.Add(ref rowRef, nibble);
-                byte highValue = Unsafe.Add(ref rowRef, nibble << 4);
-                lowNibble[nibble] = lowValue;
-                highNibble[nibble] = highValue;
-            }
-
-            for (int copyOffset = 0; copyOffset < lowReplicated.Length; copyOffset += 16)
-            {
-                lowNibble.CopyTo(lowReplicated.Slice(copyOffset, 16));
-                highNibble.CopyTo(highReplicated.Slice(copyOffset, 16));
+                ref byte d = ref Unsafe.Add(ref dstRef, (nint)offset);
+                d = MultiplyScalar(d, ref lowRef, ref highRef);
             }
         }
 
