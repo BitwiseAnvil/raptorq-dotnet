@@ -1,14 +1,8 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
-using System.IO;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
-using RaptorQ;
 
 try
 {
@@ -61,8 +55,8 @@ namespace RaptorQ.Runner
             return new RunnerOptions(
                 packetSize,
                 sizes,
-                10,
-                10,
+                5,
+                1,
                 csvPath,
                 true,
                 false,
@@ -77,8 +71,7 @@ namespace RaptorQ.Runner
             return
             [
                 new RunnerEngine("V1", new RaptorQ_Version1(), static enabled => RaptorQ_Version1.SetSimdEnabled(enabled)),
-                new RunnerEngine("V2", new RaptorQ_Version1(), static enabled => RaptorQ_Version1.SetSimdEnabled(enabled)),
-                //new RunnerEngine("V2", new RaptorQ_Version2(), static enabled => RaptorQ_Version2.SetSimdEnabled(enabled)),
+                new RunnerEngine("V2", new RaptorQ_Version2(), static enabled => RaptorQ_Version2.SetSimdEnabled(enabled)),
             ];
         }
     }
@@ -134,7 +127,10 @@ namespace RaptorQ.Runner
 
                 var scenarioSummaries = new List<ScenarioSummary>();
                 uint objectIdSeed = 0x5A17B1D1u;
-                foreach (RunnerEngine engine in engines)
+
+                List<RunnerEngine> enginesSuffled = [.. engines.OrderBy(x=> Random.Shared.NextDouble())];
+
+                foreach (RunnerEngine engine in enginesSuffled)
                 {
                     engine.ConfigureSimd(!options.DisableSimd);
 
