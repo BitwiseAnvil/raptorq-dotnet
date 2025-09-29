@@ -133,9 +133,9 @@ public partial class RaptorQ_Version2 : IFountain
 
             _opt = options;
             _packetSize = options.PacketSize;
-            _headerBytes = options.HeaderLayout.FixedHeaderBytes;
+            _headerBytes = checked(options.HeaderLayout.FixedHeaderBytes + 4); // ObjectId always present
+            if (_headerBytes >= _packetSize) throw new ArgumentException("PacketSize too small for header + ObjectId.", nameof(options));
             _T = _packetSize - _headerBytes;
-
             EnsureGaloisFieldMultiplyTable();
 
             int maxObjectBytes = options.MaxObjectBytes;
@@ -362,9 +362,9 @@ public partial class RaptorQ_Version2 : IFountain
 
             _opt = options;
             _packetSize = options.PacketSize;
-            _headerBytes = options.HeaderLayout.FixedHeaderBytes;
+            _headerBytes = checked(options.HeaderLayout.FixedHeaderBytes + 4); // ObjectId always present
+            if (_headerBytes >= _packetSize) throw new ArgumentException("PacketSize too small for header + ObjectId.", nameof(options));
             _T = _packetSize - _headerBytes;
-
             EnsureGaloisFieldMultiplyTable();
 
             int maxObjectBytes = options.MaxObjectBytes;

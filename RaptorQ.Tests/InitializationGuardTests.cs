@@ -49,7 +49,7 @@ public sealed class InitializationGuardTests
 
         try
         {
-            ushort symbolSize = (ushort)(packetSize - layout.FixedHeaderBytes);
+            ushort symbolSize = (ushort)(packetSize - HeaderBytes(layout));
             uint objectLength = (uint)(maxObjectBytes + 128);
             uint otiId = RaptorQ_Version1.Crc32CComputeForOti(objectLength, symbolSize, Z: 1, Al: 4);
             var descriptor = new FountainDescriptor(objectLength, symbolSize, sourceBlocks: 1, alignment: 4, systematic: true, otiId: otiId);
@@ -79,7 +79,7 @@ public sealed class InitializationGuardTests
 
         try
         {
-            ushort symbolSize = (ushort)(packetSize - layout.FixedHeaderBytes);
+            ushort symbolSize = (ushort)(packetSize - HeaderBytes(layout));
             uint oversizedObject = (uint)(maxObjectBytes + 2048);
             uint otiId = RaptorQ_Version1.Crc32CComputeForOti(oversizedObject, symbolSize, Z: 1, Al: 4);
 
@@ -124,4 +124,6 @@ public sealed class InitializationGuardTests
             fpiIsRfc32: true,
             otiInlineBytes: 8);
     }
+
+    private static int HeaderBytes(FountainHeaderLayout layout) => layout.FixedHeaderBytes + 4;
 }

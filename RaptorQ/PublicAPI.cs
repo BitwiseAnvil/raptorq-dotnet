@@ -11,7 +11,6 @@ public enum DecodeAccept
     Completed
 }
 
-
 public interface IFountain
 {
     IFountainEncoder RentEncoder(in FountainOptions options);

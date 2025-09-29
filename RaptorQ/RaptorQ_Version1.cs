@@ -1,4 +1,3 @@
-// File: RaptorQ/RaptorQ_Version1.cs
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -143,9 +142,9 @@ public partial class RaptorQ_Version1 : IFountain
 
             _opt = options;
             _packetSize = options.PacketSize;
-            _headerBytes = options.HeaderLayout.FixedHeaderBytes;
+            _headerBytes = checked(options.HeaderLayout.FixedHeaderBytes + 4); // ObjectId always present
+            if (_headerBytes >= _packetSize) throw new ArgumentException("PacketSize too small for header + ObjectId.", nameof(options));
             _T = _packetSize - _headerBytes;
-
             // Build both GF tables once (64 KiB table + nibble LUTs).
             EnsureGaloisLookupCaches();
 
@@ -373,9 +372,9 @@ public partial class RaptorQ_Version1 : IFountain
 
             _opt = options;
             _packetSize = options.PacketSize;
-            _headerBytes = options.HeaderLayout.FixedHeaderBytes;
+            _headerBytes = checked(options.HeaderLayout.FixedHeaderBytes + 4); // ObjectId always present
+            if (_headerBytes >= _packetSize) throw new ArgumentException("PacketSize too small for header + ObjectId.", nameof(options));
             _T = _packetSize - _headerBytes;
-
             // Build both GF tables once (64 KiB table + nibble LUTs).
             EnsureGaloisLookupCaches();
 
@@ -2871,4 +2870,3 @@ public partial class RaptorQ_Version1 : IFountain
         return new TupleData(degree, aValue, bValue, extendedDegree, extendedA, extendedB);
     }
 }
-

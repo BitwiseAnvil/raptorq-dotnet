@@ -133,7 +133,8 @@ internal sealed class TestVectorVerifierApp
 
         var objectSpan = new ReadOnlySpan<byte>(_objectBytes, 0, objectLength);
 
-        int packetSize = _layout.FixedHeaderBytes + header.SymbolSize;
+        int headerBytes = _layout.FixedHeaderBytes + 4;
+        int packetSize = headerBytes + header.SymbolSize;
         var options = new FountainOptions(objectLength, packetSize, _layout, emitOtiInBand: true, otiRepeatCount: 4, deterministicSchedule: true, randomSeed: 0x1234UL, requireOtiOutOfBand: false);
 
         IFountainEncoder? encoder = null;
@@ -236,7 +237,7 @@ internal sealed class TestVectorVerifierApp
                     }
 
                     string? headerError;
-                    if (!ValidateHeader(packetBuffer.AsSpan(0, _layout.FixedHeaderBytes), info, descriptor, expectedEsi, expectedSequence, expectedOtiFlag, out headerError))
+                    if (!ValidateHeader(packetBuffer.AsSpan(0, headerBytes), info, descriptor, expectedEsi, expectedSequence, expectedOtiFlag, out headerError))
                     {
                         Fail(FormattableString.Invariant($"{headerError} (file {path}, ESI {entry.Esi})."));
                         break;
@@ -259,7 +260,7 @@ internal sealed class TestVectorVerifierApp
                         expectedPayload = objectSpan.Slice(offset, header.SymbolSize);
                     }
 
-                    ReadOnlySpan<byte> actualPayload = packetBuffer.AsSpan(_layout.FixedHeaderBytes, header.SymbolSize);
+                    ReadOnlySpan<byte> actualPayload = packetBuffer.AsSpan(headerBytes, header.SymbolSize);
                     if (!expectedPayload.SequenceEqual(actualPayload))
                     {
                         int mismatchOffset = FindMismatch(expectedPayload, actualPayload);

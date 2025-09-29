@@ -11,6 +11,8 @@ public sealed class DecoderDedupSetTests
         fpiIsRfc32: true,
         otiInlineBytes: 8);
 
+    private static int HeaderBytes(FountainHeaderLayout layout) => layout.FixedHeaderBytes + 4;
+
     private static FountainOptions CreateDecoderOptions(FountainHeaderLayout layout, int maxObjectBytes) =>
         TestOptions.CreateDecoder(maxObjectBytes, 1280, layout, requireOtiOutOfBand: false);
 
@@ -25,7 +27,7 @@ public sealed class DecoderDedupSetTests
         var decoder = (RaptorQ_Version1.FountainDecoderV1)fountain.RentDecoder(in decoderOptions);
         try
         {
-            int symbolSize = decoderOptions.PacketSize - layout.FixedHeaderBytes;
+            int symbolSize = decoderOptions.PacketSize - HeaderBytes(layout);
             int kMax = Math.Max(2, (maxObjectBytes + symbolSize - 1) / symbolSize);
             RaptorQParameterSet parameters = new(kMax);
             int kPrimeMax = parameters.KPrime;
@@ -70,7 +72,7 @@ public sealed class DecoderDedupSetTests
         var decoder = (RaptorQ_Version1.FountainDecoderV1)fountain.RentDecoder(in decoderOptions);
         try
         {
-            int symbolSize = decoderOptions.PacketSize - layout.FixedHeaderBytes;
+            int symbolSize = decoderOptions.PacketSize - HeaderBytes(layout);
             int kMax = Math.Max(2, (maxObjectBytes + symbolSize - 1) / symbolSize);
             RaptorQParameterSet parameters = new(kMax);
             int kPrimeMax = parameters.KPrime;

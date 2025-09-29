@@ -109,7 +109,7 @@ namespace RaptorQ.Runner
             }
 
             var layout = new FountainHeaderLayout(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
-            int headerBytes = layout.FixedHeaderBytes;
+            int headerBytes = layout.FixedHeaderBytes + 4;
             int symbolSize = options.PacketSize - headerBytes;
             if (symbolSize <= 0)
             {
@@ -430,7 +430,7 @@ namespace RaptorQ.Runner
                             decoder.BeginObject(objectId, descriptor);
 
                             int packetSize = encoderOptions.PacketSize;
-                            int headerBytes = encoderOptions.HeaderLayout.FixedHeaderBytes;
+                            int headerBytes = encoderOptions.HeaderLayout.FixedHeaderBytes + 4;
                             Span<byte> sysPacketsSpan = systematicSpan[..(kSymbols * packetSize)];
 
                             // Ingest K source packets (no completion expected here)

@@ -4,6 +4,8 @@ public sealed class HeaderConformanceTests
 {
     private const int MaxObjectBytes = 4096;
 
+    private static int HeaderBytes(FountainHeaderLayout layout) => layout.FixedHeaderBytes + 4;
+
     [Fact]
     public void EncoderHeader_ContainsExpectedMetadata()
     {
@@ -21,7 +23,7 @@ public sealed class HeaderConformanceTests
         IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
 
         uint objectId = 0x0A0B0C0Du;
-        int symbolSize = encoderOptions.PacketSize - layout.FixedHeaderBytes;
+        int symbolSize = encoderOptions.PacketSize - HeaderBytes(layout);
         byte[] payload = CreateSequentialBytes(symbolSize * 10);
         FountainDescriptor descriptor = encoder.BeginObject(objectId, payload);
 
@@ -29,7 +31,7 @@ public sealed class HeaderConformanceTests
         bool wrote = encoder.TryWriteNextPacket(packet, out FountainPacketInfo info);
         Assert.True(wrote);
 
-        ReadOnlySpan<byte> header = packet.AsSpan(0, layout.FixedHeaderBytes);
+        ReadOnlySpan<byte> header = packet.AsSpan(0, HeaderBytes(layout));
         int offset = 0;
         Assert.Equal(layout.Version, header[offset++]);
         Assert.Equal(FountainHeaderFlags.OtiInBand | FountainHeaderFlags.Systematic, (FountainHeaderFlags)header[offset++]);
@@ -73,7 +75,7 @@ public sealed class HeaderConformanceTests
         var fountain = new RaptorQ_Version1();
         IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
 
-        int symbolSize = encoderOptions.PacketSize - layout.FixedHeaderBytes;
+        int symbolSize = encoderOptions.PacketSize - HeaderBytes(layout);
         byte[] payload = CreateSequentialBytes(symbolSize * 10);
         encoder.BeginObject(0x01020304u, payload);
 
@@ -83,17 +85,17 @@ public sealed class HeaderConformanceTests
         byte[] packet1 = new byte[encoderOptions.PacketSize];
         encoder.TryWriteNextPacket(packet1, out FountainPacketInfo info1);
 
-        ReadOnlySpan<byte> header1 = packet1.AsSpan(0, layout.FixedHeaderBytes);
+        ReadOnlySpan<byte> header1 = packet1.AsSpan(0, HeaderBytes(layout));
         Assert.Equal(FountainHeaderFlags.Systematic, (FountainHeaderFlags)header1[1]);
 
-        int inlineOffset = layout.FixedHeaderBytes - layout.OtiInlineBytes;
+        int inlineOffset = HeaderBytes(layout) - layout.OtiInlineBytes;
         ReadOnlySpan<byte> inlineOti = header1.Slice(inlineOffset, layout.OtiInlineBytes);
         foreach (byte b in inlineOti)
         {
             Assert.Equal(0, b);
         }
 
-        RaptorQ_Version1.ReadFecPayloadId(header1.Slice(layout.FixedHeaderBytes - layout.OtiInlineBytes - 4, 4), out byte sbn, out int esi);
+        RaptorQ_Version1.ReadFecPayloadId(header1.Slice(HeaderBytes(layout) - layout.OtiInlineBytes - 4, 4), out byte sbn, out int esi);
         Assert.Equal(0, sbn);
         Assert.Equal(1, esi);
 
@@ -131,7 +133,7 @@ public sealed class HeaderConformanceTests
         IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
         IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
 
-        int symbolSize = encoderOptions.PacketSize - layout.FixedHeaderBytes;
+        int symbolSize = encoderOptions.PacketSize - HeaderBytes(layout);
         byte[] payload = CreateSequentialBytes(symbolSize * 10);
         uint objectId = 42;
         encoder.BeginObject(objectId, payload);
@@ -185,7 +187,7 @@ public sealed class HeaderConformanceTests
         IFountainEncoder encoder = fountain.RentEncoder(in encoderOptions);
         IFountainDecoder decoder = fountain.RentDecoder(in decoderOptions);
 
-        int symbolSize = encoderOptions.PacketSize - layout.FixedHeaderBytes;
+        int symbolSize = encoderOptions.PacketSize - HeaderBytes(layout);
         encoder.BeginObject(77u, CreateSequentialBytes(symbolSize * 10));
 
         byte[] packet = new byte[encoderOptions.PacketSize];
