@@ -1,0 +1,19 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/Solution Items/">
+    <File Path=".gitignore" />
+    <File Path="AGENTS.md" />
+    <File Path="IMPLEMENTATION_CHECKLIST.md" />
+    <File Path="IMPLEMENTATION_PLAN.md" />
+    <File Path="Prompt.txt" />
+  </Folder>
+  <Project Path="RaptorQ.Example/RaptorQ.Example.csproj" />
+  <Project Path="RaptorQ.Runner/RaptorQ.Runner.csproj" />
+  <Project Path="RaptorQ.Tests/RaptorQ.Tests.csproj" />
+  <Project Path="RaptorQ.TestVectorVerifier/RaptorQ.TestVectorVerifier.csproj" />
+  <Project Path="RaptorQ/RaptorQ.csproj" />
+</Solution>
