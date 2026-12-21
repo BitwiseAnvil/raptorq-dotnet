@@ -362,3 +362,9 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 *.CodePromptBuilder
+# Test inputs that are downloaded, never committed
+Docs/TestVector_[0-9]*.txt
+Docs/dickens.txt
+
+# Local tool state
+.serena/

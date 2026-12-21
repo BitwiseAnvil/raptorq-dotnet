@@ -9,9 +9,10 @@ internal class Program
 
         try
         {
-            string file = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Docs", "dickens.txt"));
-            byte[] data2 = File.ReadAllBytes(file);
-            ReadOnlySpan<byte> data = data2; //.AsSpan(0, Math.Min(data2.Length, 16 * 1024 * 1024));
+            // 16 MiB of reproducible pseudo-random bytes stands in for a file to send.
+            byte[] data2 = new byte[16 * 1024 * 1024];
+            new Random(6330).NextBytes(data2);
+            ReadOnlySpan<byte> data = data2;
 
             var layout = new FountainHeaderLayout(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
             FountainOptions options = new(data.Length, 1280, layout);

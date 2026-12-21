@@ -20,17 +20,12 @@ catch (Exception ex)
 
 internal sealed class TestVectorVerifierApp
 {
-    private const string InstructionsFileName = "TestVector_Instructions.txt";
-    private const string DickensFileName = "dickens.txt";
     private const uint ObjectId = 0x54565431; // 'TVT1'
     private const int ProgressInterval = 512;
 
-    private static readonly Regex VectorNameRegex = new(@"TestVector_[A-Za-z0-9_]+\.txt", RegexOptions.CultureInvariant);
     private static readonly Regex HexPayloadRegex = new(@"^[0-9a-fA-F]{2}(?:\s+[0-9a-fA-F]{2})*$", RegexOptions.CultureInvariant);
 
     private readonly string _docsDirectory;
-    private readonly string _instructionsPath;
-    private readonly string _instructionsText;
     private readonly byte[] _objectBytes;
     private readonly IReadOnlyList<string> _vectorFiles;
     private readonly RaptorQ_Version1 _fountain = new();
@@ -39,34 +34,14 @@ internal sealed class TestVectorVerifierApp
     public TestVectorVerifierApp()
     {
         _docsDirectory = LocateDocsDirectory();
-        _instructionsPath = Path.Combine(_docsDirectory, InstructionsFileName);
-        if (!File.Exists(_instructionsPath))
-        {
-            throw new FileNotFoundException(FormattableString.Invariant($"Missing '{InstructionsFileName}' in '{_docsDirectory}'."), _instructionsPath);
-        }
-
-        _instructionsText = File.ReadAllText(_instructionsPath);
-
-        string dickensPath = Path.Combine(_docsDirectory, DickensFileName);
-        if (!File.Exists(dickensPath))
-        {
-            throw new FileNotFoundException(FormattableString.Invariant($"Missing '{DickensFileName}' in '{_docsDirectory}'."), dickensPath);
-        }
-
-        _objectBytes = File.ReadAllBytes(dickensPath);
-
-        _vectorFiles = DiscoverVectorFiles(_docsDirectory, _instructionsText);
-        if (_vectorFiles.Count == 0)
-        {
-            throw new InvalidOperationException("No TestVector_*.txt files found for verification.");
-        }
+        _vectorFiles = TestVectorFiles.EnsurePresent(_docsDirectory);
+        _objectBytes = File.ReadAllBytes(Path.Combine(_docsDirectory, TestVectorFiles.DickensFileName));
     }
 
     public int Run()
     {
         Console.WriteLine("RaptorQ Test Vector Verifier");
         Console.WriteLine(FormattableString.Invariant($"Docs Directory : {_docsDirectory}"));
-        Console.WriteLine(FormattableString.Invariant($"Instructions   : {_instructionsPath}"));
         Console.WriteLine(FormattableString.Invariant($"Vector Files   : {_vectorFiles.Count}"));
         Console.WriteLine(FormattableString.Invariant($"dickens.txt    : {_objectBytes.Length} bytes"));
         Console.WriteLine();
@@ -343,52 +318,6 @@ internal sealed class TestVectorVerifierApp
         }
 
         throw new InvalidOperationException("Unable to locate Docs/ directory relative to the executable.");
-    }
-
-    private static IReadOnlyList<string> DiscoverVectorFiles(string docsDirectory, string instructionsText)
-    {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (Match match in VectorNameRegex.Matches(instructionsText))
-        {
-            string name = match.Value;
-            if (!string.Equals(name, InstructionsFileName, StringComparison.OrdinalIgnoreCase))
-            {
-                names.Add(name);
-            }
-        }
-
-        if (names.Count == 0)
-        {
-            foreach (string file in Directory.EnumerateFiles(docsDirectory, "TestVector_*.txt", SearchOption.TopDirectoryOnly))
-            {
-                string name = Path.GetFileName(file);
-                if (!string.Equals(name, InstructionsFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    names.Add(name);
-                }
-            }
-        }
-
-        if (names.Count == 0)
-        {
-            return Array.Empty<string>();
-        }
-
-        var list = new List<string>(names.Count);
-        foreach (string name in names)
-        {
-            string path = Path.Combine(docsDirectory, name);
-            if (!File.Exists(path))
-            {
-                throw new FileNotFoundException(FormattableString.Invariant($"Instruction references '{name}', but it was not found."), path);
-            }
-
-            list.Add(path);
-        }
-
-        list.Sort(StringComparer.OrdinalIgnoreCase);
-        return list;
     }
 
     private static (VectorHeader Header, List<VectorSymbolEntry> Entries) ParseVectorFile(string path)
