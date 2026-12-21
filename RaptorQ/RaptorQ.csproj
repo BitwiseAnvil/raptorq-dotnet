@@ -5,9 +5,35 @@
     <RootNamespace>RaptorQ</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PackageId>RaptorQ</PackageId>
+    <Version>0.1.0-preview</Version>
+    <Authors>Steven Cheatham</Authors>
+    <Copyright>Copyright (c) 2025-2026 Steven Cheatham</Copyright>
+    <Description>RaptorQ (RFC 6330) forward error correction for .NET. Pure C# with no dependencies. A fountain code: the encoder produces as many repair symbols as needed, and the decoder rebuilds the data from any sufficient set of received symbols. Checked against Qualcomm's published test vectors.</Description>
+    <PackageTags>raptorq;rfc6330;fec;forward-error-correction;fountain-code;erasure-code;erasure-coding</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/BitwiseAnvil/raptorq-dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/BitwiseAnvil/raptorq-dotnet</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include="..\README.md" Pack="true" PackagePath="\" />
     <InternalsVisibleTo Include="RaptorQ.Tests" />
   </ItemGroup>
 

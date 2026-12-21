@@ -1,6 +1,11 @@
 namespace RaptorQ;
 
-internal readonly struct Rfc6330Tables
+/// <summary>
+/// The constant tables of RFC 6330: the degree distribution (section 5.3.5.2), the random number
+/// tables V0 to V3 (section 5.5), the systematic indices and parameters of Table 2 (section 5.6),
+/// and OCT_EXP and OCT_LOG (section 5.7).
+/// </summary>
+internal static class Rfc6330Tables
 {
     internal static ReadOnlySpan<int> DegreeCumulative => DegreeCumulativeTable;
     internal static ReadOnlySpan<int> SupportedK => SupportedKTable;
@@ -14,43 +19,6 @@ internal readonly struct Rfc6330Tables
     internal static ReadOnlySpan<uint> V3 => V3Table;
     internal static ReadOnlySpan<byte> OctExp => OctExpTable;
     internal static ReadOnlySpan<byte> OctLog => OctLogTable;
-
-    internal static bool TryGetKPrimeParameters(int kPrime, out int j, out int s, out int h, out int w)
-    {
-        ReadOnlySpan<int> supported = SupportedKTable;
-        int low = 0;
-        int high = supported.Length - 1;
-
-        while (low <= high)
-        {
-            int mid = low + ((high - low) >> 1);
-            int value = supported[mid];
-
-            if (value == kPrime)
-            {
-                j = JTable[mid];
-                s = STable[mid];
-                h = HTable[mid];
-                w = WTable[mid];
-                return true;
-            }
-
-            if (value < kPrime)
-            {
-                low = mid + 1;
-            }
-            else
-            {
-                high = mid - 1;
-            }
-        }
-
-        j = 0;
-        s = 0;
-        h = 0;
-        w = 0;
-        return false;
-    }
 
     internal static readonly int[] DegreeCumulativeTable = new int[]
     {
@@ -101,7 +69,8 @@ internal readonly struct Rfc6330Tables
         31948,  32272,  32601,  32932,  33282,  33623,  33961,  34302,  34654,  35031,  35395,  35750,
         36112,  36479,  36849,  37227,  37606,  37992,  38385,  38787,  39176,  39576,  39980,  40398,
         40816,  41226,  41641,  42067,  42490,  42916,  43388,  43840,  44279,  44729,  45183,  45638,
-        46104,  46574,  47047,  47523,  48007,  48489,  48976,  49470,  49978
+        46104,  46574,  47047,  47523,  48007,  48489,  48976,  49470,  49978,
+        50511,  51017,  51530,  52062,  52586,  53114,  53650,  54188,  54735,  55289,  55843,  56403
     };
 
     internal static readonly int[] JTable = new int[]
@@ -144,7 +113,8 @@ internal readonly struct Rfc6330Tables
         181,    394,    189,    210,    62,     273,    554,    936,    483,    397,    241,    500,
         12,     958,    524,    8,      100,    339,    804,    510,    18,     412,    394,    830,
         535,    199,    27,     298,    368,    755,    379,    73,     387,    457,    761,    855,
-        370,    261,    299,    920,    269,    862,    349,    103,    115
+        370,    261,    299,    920,    269,    862,    349,    103,    115,
+        93,     982,    432,    340,    173,    421,    330,    624,    233,    362,    963,    471
     };
 
     internal static readonly int[] STable = new int[]
@@ -178,7 +148,8 @@ internal readonly struct Rfc6330Tables
         557,  557,  563,  569,  571,  577,  587,  587,  593,  593,  599,  607,  607,  613,  619,  631,
         631,  641,  641,  643,  653,  653,  659,  673,  673,  677,  683,  691,  701,  701,  709,  709,
         719,  727,  727,  733,  739,  751,  751,  757,  769,  769,  787,  787,  787,  797,  809,  809,
-        821
+        821,
+        821,    827,    839,    853,    853,    857,    863,    877,    877,    883,    907,    907
     };
 
     internal static readonly int[] HTable = new int[]
@@ -212,7 +183,8 @@ internal readonly struct Rfc6330Tables
         14,   14,   14,   14,   14,   14,   14,   14,   14,   14,   14,   14,   14,   14,   14,   14,
         14,   14,   14,   14,   14,   14,   14,   14,   14,   14,   14,   15,   15,   15,   15,   15,
         15,   15,   15,   15,   15,   15,   15,   15,   15,   15,   15,   15,   15,   15,   15,   15,
-        15
+        15,
+        16,     16,     16,     16,     16,     16,     16,     16,     16,     16,     16,     16
     };
 
     internal static readonly int[] WTable = new int[]
@@ -255,7 +227,8 @@ internal readonly struct Rfc6330Tables
         32251,  32579,  32917,  33247,  33601,  33941,  34283,  34631,  34981,  35363,  35731,  36097,
         36457,  36833,  37201,  37579,  37967,  38351,  38749,  39163,  39551,  39953,  40361,  40787,
         41213,  41621,  42043,  42467,  42899,  43331,  43801,  44257,  44701,  45161,  45613,  46073,
-        46549,  47017,  47507,  47981,  48463,  48953,  49451,  49943,  50461
+        46549,  47017,  47507,  47981,  48463,  48953,  49451,  49943,  50461,
+        50993,  51503,  52027,  52571,  53093,  53623,  54163,  54713,  55259,  55817,  56393,  56951
     };
 
 

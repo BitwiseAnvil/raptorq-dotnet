@@ -1,103 +1,71 @@
 using RaptorQ;
-using System.Diagnostics;
 
-internal class Program
+// Sends an object over a channel that loses packets, and rebuilds it at the other end.
+
+const int SymbolSize = 1280;
+const double LossRate = 0.10;
+
+// The object to send: 4 MiB of pseudo-random octets.
+byte[] data = new byte[4 * 1024 * 1024];
+var random = new Random(6330);
+random.NextBytes(data);
+
+// --- Sender ---
+
+var encoder = new RaptorQEncoder(data, SymbolSize);
+
+// The receiver needs these 12 octets before it can decode. How they get there is up to the
+// application; here they are simply handed over.
+byte[] transmissionInformation = encoder.TransmissionInformation.ToArray();
+
+// --- Receiver ---
+
+var decoder = new RaptorQDecoder(ObjectTransmissionInformation.Parse(transmissionInformation));
+
+// --- Channel ---
+
+// Each packet is a 4-octet payload ID followed by one symbol. The sender sends every source block's
+// source symbols first, then repair symbols until the receiver has the object. Any packet can
+// replace any lost packet of the same block: the receiver needs enough packets, not particular ones.
+byte[] packet = new byte[PayloadId.EncodedLength + SymbolSize];
+int sent = 0;
+int lost = 0;
+
+for (int esi = 0; !decoder.IsComplete; esi++)
 {
-    private static int Main(string[] args)
+    for (int sbn = 0; sbn < encoder.SourceBlockCount && !decoder.IsComplete; sbn++)
     {
-        Console.WriteLine("RaptorQ Example");
-
-        try
+        if (decoder.IsSourceBlockComplete(sbn))
         {
-            // 16 MiB of reproducible pseudo-random bytes stands in for a file to send.
-            byte[] data2 = new byte[16 * 1024 * 1024];
-            new Random(6330).NextBytes(data2);
-            ReadOnlySpan<byte> data = data2;
-
-            var layout = new FountainHeaderLayout(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
-            FountainOptions options = new(data.Length, 1280, layout);
-
-            RaptorQ_Version1 fountain = new();
-            IFountainEncoder? encoder = null;
-            IFountainDecoder? decoder = null;
-
-            try
-            {
-                encoder = fountain.RentEncoder(in options);
-                decoder = fountain.RentDecoder(in options);
-
-
-                Stopwatch sw = Stopwatch.StartNew();
-
-                FountainDescriptor descriptor = encoder.BeginObject(1u, data);
-                sw.Stop();
-                Console.WriteLine($"Encoder initialized in {sw.Elapsed.TotalMilliseconds:0.00} ms.");
-
-                decoder.BeginObject(1u, in descriptor);
-
-                byte[] packet = new byte[options.PacketSize];
-                int sent = 0;
-                int received = 0;
-
-                Stopwatch stopwatch = Stopwatch.StartNew();
-
-                do
-                {
-                    if (!encoder.TryWriteNextPacket(packet, out _))
-                        throw new InvalidOperationException("Encoder stopped unexpectedly.");
-                    sent++;
-
-                    //randomly drop 1% of packets to simulate loss
-                    if (Random.Shared.NextDouble() <= 0.01)
-                        continue;
-
-                    DecodeAccept accept = decoder.Ingest(packet, out _);
-                    received++;
-
-                    if (accept == DecodeAccept.Completed)
-                        break;
-                    if (accept != DecodeAccept.Accepted && accept != DecodeAccept.Duplicate)
-                        throw new InvalidOperationException($"Decoder rejected packet with status {accept}.");
-
-                    if (stopwatch.Elapsed.TotalSeconds > 30)
-                        throw new TimeoutException("Decoding taking too long.");
-                }
-                while (!decoder.IsComplete);
-
-                stopwatch.Stop();
-                Console.WriteLine($"Decoding completed in {stopwatch.Elapsed.TotalMilliseconds:0.00} ms, {received} packets received, {sent} packets sent.");
-                //display results in thoughput in Mbps
-                double mbps = (data.Length * 8) / (stopwatch.Elapsed.TotalSeconds * 1_000_000);
-                Console.WriteLine($"Throughput: {mbps:0.00} Mbps");
-
-                bool ok = decoder.GetObjectSpan().SequenceEqual(data);
-
-                if (!ok)
-                {
-                    Console.Error.WriteLine("FAILED: Decoded data does not match original.");
-                    return 1;
-                }
-
-                Console.WriteLine("Success.");
-                return 0;
-            }
-            finally
-            {
-                if (encoder is not null)
-                {
-                    fountain.ReturnEncoder(encoder);
-                }
-
-                if (decoder is not null)
-                {
-                    fountain.ReturnDecoder(decoder);
-                }
-            }
+            continue;
         }
-        catch (Exception ex)
+
+        int length = encoder.WritePacket(sbn, esi, packet);
+        sent++;
+
+        if (random.NextDouble() < LossRate)
         {
-            Console.Error.WriteLine($"Example failed: {ex.Message}");
-            return 1;
+            lost++;
+            continue;
         }
+
+        decoder.AddPacket(packet.AsSpan(0, length));
     }
 }
+
+byte[] received = decoder.ToArray();
+bool identical = received.AsSpan().SequenceEqual(data);
+
+int sourceSymbols = 0;
+for (int sbn = 0; sbn < encoder.SourceBlockCount; sbn++)
+{
+    sourceSymbols += encoder.GetSourceSymbolCount(sbn);
+}
+
+Console.WriteLine($"Object:            {data.Length:N0} octets in {sourceSymbols:N0} source symbols of {SymbolSize} octets");
+Console.WriteLine($"Parameters:        {encoder.TransmissionInformation}");
+Console.WriteLine($"Packets sent:      {sent:N0}");
+Console.WriteLine($"Packets lost:      {lost:N0}");
+Console.WriteLine($"Packets received:  {sent - lost:N0} ({sent - lost - sourceSymbols} more than the number of source symbols)");
+Console.WriteLine(identical ? "The received object is identical to the one sent." : "FAILED: the received object differs.");
+return identical ? 0 : 1;

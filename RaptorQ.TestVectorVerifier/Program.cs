@@ -1,815 +1,277 @@
-using RaptorQ;
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
-using System.Reflection;
-using System.Text.RegularExpressions;
+using RaptorQ;
 
-Console.WriteLine("RaptorQ TestVectorVerfer");
+// Checks the library against the RFC 6330 test vectors that Qualcomm published in 3GPP contribution
+// S4-120717. Each vector file lists every encoding symbol of one source block of dickens.txt: the K
+// source symbols as text, then R repair symbols as hexadecimal octets.
+//
+// Two things are checked for each file, using only the library's public API:
+//
+//   1. Encoding. Every symbol the encoder produces must equal the published one. Repair symbols
+//      are compared octet for octet. Source symbols are printed in the file as text, with a '.'
+//      for every octet that is not printable ASCII, so they are compared in that form.
+//
+//   2. Decoding. The decoder is given published symbols only, the repair symbols first, and must
+//      reproduce the source block exactly.
+//
+// The process exits with 0 only if every check passes.
+
+Console.WriteLine("RaptorQ test vector verifier");
 
 try
 {
-    var app = new TestVectorVerifierApp();
-    return app.Run();
+    string directory = args.Length > 0 ? Path.GetFullPath(args[0]) : LocateTestDataDirectory();
+    Directory.CreateDirectory(directory);
+    Console.WriteLine($"Test data: {directory}");
+
+    IReadOnlyList<string> vectorFiles = TestVectorFiles.EnsurePresent(directory);
+    byte[] dickens = File.ReadAllBytes(Path.Combine(directory, TestVectorFiles.DickensFileName));
+    Console.WriteLine();
+
+    var totals = new Totals();
+    var stopwatch = Stopwatch.StartNew();
+    bool allPassed = true;
+    foreach (string file in vectorFiles)
+    {
+        allPassed &= VerifyFile(file, dickens, totals);
+    }
+
+    Console.WriteLine();
+    Console.WriteLine(FormattableString.Invariant($"Encoding: {totals.RepairMatched} of {totals.Repair} repair symbols identical, {totals.SourceMatched} of {totals.Source} source symbols identical as printed."));
+    Console.WriteLine(FormattableString.Invariant($"Decoding: {totals.BlocksDecoded} of {vectorFiles.Count} source blocks recovered exactly from published symbols."));
+    Console.WriteLine(FormattableString.Invariant($"Elapsed: {stopwatch.Elapsed.TotalSeconds:F3} s"));
+    Console.WriteLine(allPassed ? "PASSED" : "FAILED");
+    return allPassed ? 0 : 1;
 }
 catch (Exception ex)
 {
     Console.Error.WriteLine($"Error: {ex.Message}");
-    return 1;
+    return 2;
 }
 
-internal sealed class TestVectorVerifierApp
+static bool VerifyFile(string path, byte[] dickens, Totals totals)
 {
-    private const uint ObjectId = 0x54565431; // 'TVT1'
-    private const int ProgressInterval = 512;
+    VectorFile vector = VectorFile.Parse(path);
+    int k = vector.SourceSymbols;
+    int t = vector.SymbolSize;
+    Console.WriteLine(FormattableString.Invariant($"{Path.GetFileName(path)}: K={k}, T={t}, R={vector.RepairSymbols}"));
 
-    private static readonly Regex HexPayloadRegex = new(@"^[0-9a-fA-F]{2}(?:\s+[0-9a-fA-F]{2})*$", RegexOptions.CultureInvariant);
-
-    private readonly string _docsDirectory;
-    private readonly byte[] _objectBytes;
-    private readonly IReadOnlyList<string> _vectorFiles;
-    private readonly RaptorQ_Version1 _fountain = new();
-    private readonly FountainHeaderLayout _layout = new(version: 1, includeOtiId: true, includeSequence: true, fpiIsRfc32: true, otiInlineBytes: 8);
-
-    public TestVectorVerifierApp()
+    if (vector.Symbols.Count != k + vector.RepairSymbols)
     {
-        _docsDirectory = LocateDocsDirectory();
-        _vectorFiles = TestVectorFiles.EnsurePresent(_docsDirectory);
-        _objectBytes = File.ReadAllBytes(Path.Combine(_docsDirectory, TestVectorFiles.DickensFileName));
-    }
-
-    public int Run()
-    {
-        Console.WriteLine("RaptorQ Test Vector Verifier");
-        Console.WriteLine(FormattableString.Invariant($"Docs Directory : {_docsDirectory}"));
-        Console.WriteLine(FormattableString.Invariant($"Vector Files   : {_vectorFiles.Count}"));
-        Console.WriteLine(FormattableString.Invariant($"dickens.txt    : {_objectBytes.Length} bytes"));
-        Console.WriteLine();
-
-        var overall = Stopwatch.StartNew();
-        long totalSymbols = 0;
-        bool anyFailures = false;
-
-        for (int index = 0; index < _vectorFiles.Count; index++)
-        {
-            bool ok = VerifyVectorFile(_vectorFiles[index], index + 1, ref totalSymbols);
-            if (!ok)
-            {
-                anyFailures = true;
-            }
-        }
-
-        overall.Stop();
-        Console.WriteLine();
-        if (!anyFailures)
-        {
-            Console.WriteLine(FormattableString.Invariant($"All vectors verified: files={_vectorFiles.Count}, symbols={totalSymbols}, elapsed={overall.Elapsed.TotalSeconds:F3}s."));
-            return 0;
-        }
-
-        Console.Error.WriteLine(FormattableString.Invariant($"Verification failed: files={_vectorFiles.Count}, symbols-checked={totalSymbols}, elapsed={overall.Elapsed.TotalSeconds:F3}s."));
-        return 1;
-    }
-
-    private bool VerifyVectorFile(string path, int fileIndex, ref long totalSymbols)
-    {
-        string fileName = Path.GetFileName(path);
-        Console.WriteLine(FormattableString.Invariant($"[{fileIndex}/{_vectorFiles.Count}] {fileName}"));
-
-        var parsed = ParseVectorFile(path);
-        var header = parsed.Header;
-        var entries = parsed.Entries;
-
-        int expectedSymbols = header.SourceSymbolCount + header.RepairSymbolCount;
-        Console.WriteLine(FormattableString.Invariant($"  Header -> K={header.SourceSymbolCount}, T={header.SymbolSize}, R={header.RepairSymbolCount}, lines={entries.Count}"));
-
-        var caseStopwatch = Stopwatch.StartNew();
-        bool success = true;
-
-        void Fail(string message)
-        {
-            if (success)
-            {
-                Console.Error.WriteLine(FormattableString.Invariant($"  Error: {message}"));
-            }
-            success = false;
-        }
-
-        if (entries.Count != expectedSymbols)
-        {
-            Fail(FormattableString.Invariant($"Expected {expectedSymbols} symbol lines but found {entries.Count} in {path}."));
-        }
-
-        int objectLength = checked(header.SourceSymbolCount * header.SymbolSize);
-        if (objectLength > _objectBytes.Length)
-        {
-            Fail(FormattableString.Invariant($"Requested object length {objectLength} exceeds dickens.txt size {_objectBytes.Length}."));
-        }
-
-        var objectSpan = new ReadOnlySpan<byte>(_objectBytes, 0, objectLength);
-
-        int headerBytes = _layout.FixedHeaderBytes + 4;
-        int packetSize = headerBytes + header.SymbolSize;
-        var options = new FountainOptions(objectLength, packetSize, _layout, emitOtiInBand: true, otiRepeatCount: 4, deterministicSchedule: true, randomSeed: 0x1234UL, requireOtiOutOfBand: false);
-
-        IFountainEncoder? encoder = null;
-
-        try
-        {
-            if (success)
-            {
-                encoder = _fountain.RentEncoder(in options);
-                var descriptor = encoder.BeginObject(ObjectId, objectSpan);
-
-                if (descriptor.SymbolSize != (ushort)header.SymbolSize)
-                {
-                    Fail(FormattableString.Invariant($"Descriptor symbol size {descriptor.SymbolSize} != header T {header.SymbolSize} (file {path})."));
-                }
-
-                if (descriptor.ObjectLength != (uint)objectLength)
-                {
-                    Fail(FormattableString.Invariant($"Descriptor F {descriptor.ObjectLength} != expected {objectLength} (file {path})."));
-                }
-
-                if (descriptor.SourceBlocks != 1)
-                {
-                    Fail(FormattableString.Invariant($"Descriptor Z {descriptor.SourceBlocks} != 1 (file {path})."));
-                }
-
-                var packetBuffer = new byte[packetSize];
-                var expectedBuffer = new byte[header.SymbolSize];
-
-                uint expectedSequence = 0;
-                int expectedEsi = 0;
-
-                for (int i = 0; success && i < entries.Count; i++)
-                {
-                    var entry = entries[i];
-
-                    if (entry.Esi != expectedEsi)
-                    {
-                        Fail(FormattableString.Invariant($"ESI out of order at {path}:{entry.LineNumber}: expected {expectedEsi}, found {entry.Esi}."));
-                        break;
-                    }
-
-                    if (!encoder.TryWriteNextPacket(packetBuffer, out FountainPacketInfo info))
-                    {
-                        Fail(FormattableString.Invariant($"Encoder failed to produce packet for ESI {entry.Esi} (file {path})."));
-                        break;
-                    }
-
-                    if (info.ObjectId != ObjectId)
-                    {
-                        Fail(FormattableString.Invariant($"ObjectId mismatch for ESI {entry.Esi}: header 0x{info.ObjectId:X8}, expected 0x{ObjectId:X8} (file {path})."));
-                        break;
-                    }
-
-                    if (info.Esi != (uint)entry.Esi)
-                    {
-                        Fail(FormattableString.Invariant($"Encoder reported ESI {info.Esi}, expected {entry.Esi} (file {path})."));
-                        break;
-                    }
-
-                    if (info.Sequence != expectedSequence)
-                    {
-                        Fail(FormattableString.Invariant($"Sequence mismatch for ESI {entry.Esi}: expected {expectedSequence}, actual {info.Sequence} (file {path})."));
-                        break;
-                    }
-
-                    if (info.SourceBlockNumber != 0)
-                    {
-                        Fail(FormattableString.Invariant($"Source block number was {info.SourceBlockNumber} for ESI {entry.Esi} (file {path})."));
-                        break;
-                    }
-
-                    var disallowedFlags = info.Flags & ~(FountainHeaderFlags.Systematic | FountainHeaderFlags.OtiInBand);
-                    if (disallowedFlags != FountainHeaderFlags.None)
-                    {
-                        Fail(FormattableString.Invariant($"Unexpected flags {disallowedFlags} for ESI {entry.Esi} (file {path})."));
-                        break;
-                    }
-
-                    bool expectedSystematic = entry.Esi < header.SourceSymbolCount;
-                    bool actualSystematic = (info.Flags & FountainHeaderFlags.Systematic) != 0;
-                    if (expectedSystematic != actualSystematic)
-                    {
-                        Fail(FormattableString.Invariant($"Systematic flag mismatch for ESI {entry.Esi} (file {path})."));
-                        break;
-                    }
-
-                    bool expectedOtiFlag = options.EmitOtiInBand && _layout.OtiInlineBytes >= 8 && i < options.OtiRepeatCount;
-                    bool actualOtiFlag = (info.Flags & FountainHeaderFlags.OtiInBand) != 0;
-                    if (expectedOtiFlag != actualOtiFlag)
-                    {
-                        Fail(FormattableString.Invariant($"OTI flag mismatch for ESI {entry.Esi} (file {path})."));
-                        break;
-                    }
-
-                    if (!entry.IsHex && entry.Esi >= header.SourceSymbolCount)
-                    {
-                        Fail(FormattableString.Invariant($"Repair symbol {entry.Esi} in {path}:{entry.LineNumber} should be hex payload."));
-                        break;
-                    }
-
-                    string? headerError;
-                    if (!ValidateHeader(packetBuffer.AsSpan(0, headerBytes), info, descriptor, expectedEsi, expectedSequence, expectedOtiFlag, out headerError))
-                    {
-                        Fail(FormattableString.Invariant($"{headerError} (file {path}, ESI {entry.Esi})."));
-                        break;
-                    }
-
-                    ReadOnlySpan<byte> expectedPayload;
-                    if (entry.IsHex)
-                    {
-                        if (!TryParseHexPayload(entry.Payload, expectedBuffer.AsSpan(), out string? hexError))
-                        {
-                            Fail(FormattableString.Invariant($"Hex payload parse failure for ESI {entry.Esi} at {path}:{entry.LineNumber}: {hexError}"));
-                            break;
-                        }
-
-                        expectedPayload = expectedBuffer;
-                    }
-                    else
-                    {
-                        int offset = checked(entry.Esi * header.SymbolSize);
-                        expectedPayload = objectSpan.Slice(offset, header.SymbolSize);
-                    }
-
-                    ReadOnlySpan<byte> actualPayload = packetBuffer.AsSpan(headerBytes, header.SymbolSize);
-                    if (!expectedPayload.SequenceEqual(actualPayload))
-                    {
-                        int mismatchOffset = FindMismatch(expectedPayload, actualPayload);
-                        byte expectedByte = mismatchOffset < expectedPayload.Length ? expectedPayload[mismatchOffset] : (byte)0;
-                        byte actualByte = mismatchOffset < actualPayload.Length ? actualPayload[mismatchOffset] : (byte)0;
-                        Console.Error.WriteLine(FormattableString.Invariant($"    Expected payload: {ToHexString(expectedPayload)}"));
-                        Console.Error.WriteLine(FormattableString.Invariant($"    Actual payload  : {ToHexString(actualPayload)}"));
-                        DumpMismatchDebug(encoder, descriptor, entry.Esi, header.SymbolSize, expectedPayload, actualPayload);
-                        Fail(FormattableString.Invariant($"Payload mismatch at ESI {entry.Esi}, byte {mismatchOffset}: expected 0x{expectedByte:X2}, actual 0x{actualByte:X2} (file {path})."));
-                        break;
-                    }
-
-                    expectedSequence++;
-                    expectedEsi++;
-                    totalSymbols++;
-
-                    if (((i + 1) % ProgressInterval) == 0 || i + 1 == entries.Count)
-                    {
-                        Console.WriteLine(FormattableString.Invariant($"    Progress: {i + 1}/{entries.Count} symbols verified."));
-                    }
-                }
-            }
-        }
-        finally
-        {
-            if (encoder is not null)
-            {
-                _fountain.ReturnEncoder(encoder);
-            }
-        }
-
-        caseStopwatch.Stop();
-        if (success)
-        {
-            Console.WriteLine(FormattableString.Invariant($"  OK ({entries.Count} symbols, {caseStopwatch.Elapsed.TotalSeconds:F3}s)"));
-            return true;
-        }
-
-        Console.Error.WriteLine(FormattableString.Invariant($"  FAILED (elapsed {caseStopwatch.Elapsed.TotalSeconds:F3}s)"));
+        Console.WriteLine(FormattableString.Invariant($"  FAILED: the file lists {vector.Symbols.Count} symbols, its header says {k + vector.RepairSymbols}."));
         return false;
     }
 
-    private static string LocateDocsDirectory()
+    // The source block is the first K * T octets of dickens.txt, as one source block without
+    // sub-blocks.
+    ReadOnlyMemory<byte> block = dickens.AsMemory(0, k * t);
+    var information = new ObjectTransmissionInformation(block.Length, t);
+    var encoder = new RaptorQEncoder(block, information);
+
+    bool passed = true;
+    int sourceMatched = 0;
+    int repairMatched = 0;
+    byte[] symbol = new byte[t];
+
+    for (int i = 0; i < vector.Symbols.Count; i++)
     {
-        static string? Probe(string start, string name)
+        VectorSymbol published = vector.Symbols[i];
+        if (published.Esi != i)
         {
-            string? current = Path.GetFullPath(start);
-            for (int depth = 0; depth < 8 && current is not null; depth++)
-            {
-                string candidate = Path.Combine(current, name);
-                if (Directory.Exists(candidate))
-                {
-                    return candidate;
-                }
-
-                current = Path.GetDirectoryName(current);
-            }
-
-            return null;
+            Console.WriteLine(FormattableString.Invariant($"  FAILED: line {published.LineNumber} has ESI {published.Esi}, expected {i}."));
+            return false;
         }
 
-        string?[] roots =
-        {
-            AppContext.BaseDirectory,
-            Directory.GetCurrentDirectory()
-        };
+        encoder.WriteSymbol(0, published.Esi, symbol);
 
-        foreach (string? root in roots)
+        if (published.Esi < k)
         {
-            if (string.IsNullOrEmpty(root))
+            if (AsPrinted(symbol) == published.Payload)
             {
-                continue;
+                sourceMatched++;
             }
-
-            string? docs = Probe(root, "Docs") ?? Probe(root, "Doc");
-            if (docs is not null)
+            else if (passed)
             {
-                return docs;
+                passed = false;
+                Console.WriteLine(FormattableString.Invariant($"  FAILED: source symbol ESI {published.Esi} differs from line {published.LineNumber}."));
             }
         }
-
-        throw new InvalidOperationException("Unable to locate Docs/ directory relative to the executable.");
+        else
+        {
+            byte[] expected = Convert.FromHexString(published.Payload.Replace(" ", string.Empty, StringComparison.Ordinal));
+            if (symbol.AsSpan().SequenceEqual(expected))
+            {
+                repairMatched++;
+            }
+            else if (passed)
+            {
+                passed = false;
+                Console.WriteLine(FormattableString.Invariant($"  FAILED: repair symbol ESI {published.Esi} differs from line {published.LineNumber}."));
+                Console.WriteLine($"    published: {published.Payload}");
+                Console.WriteLine($"    produced : {Convert.ToHexString(symbol).ToLowerInvariant()}");
+            }
+        }
     }
 
-    private static (VectorHeader Header, List<VectorSymbolEntry> Entries) ParseVectorFile(string path)
+    totals.Source += k;
+    totals.SourceMatched += sourceMatched;
+    totals.Repair += vector.RepairSymbols;
+    totals.RepairMatched += repairMatched;
+    Console.WriteLine(FormattableString.Invariant($"  encoding: {repairMatched} of {vector.RepairSymbols} repair symbols identical, {sourceMatched} of {k} source symbols identical as printed"));
+
+    // Decode from the published symbols. Repair symbols come from the file's hexadecimal octets.
+    // Source symbols are printed lossily, so where the repair symbols alone are too few, source
+    // symbols are taken from dickens.txt, which check 1 has just compared with the printed ones.
+    var decoder = new RaptorQDecoder(information);
+    int repairUsed = 0;
+    int sourceUsed = 0;
+    for (int i = k; i < vector.Symbols.Count && !decoder.IsComplete; i++)
     {
+        byte[] published = Convert.FromHexString(vector.Symbols[i].Payload.Replace(" ", string.Empty, StringComparison.Ordinal));
+        decoder.AddSymbol(0, vector.Symbols[i].Esi, published);
+        repairUsed++;
+    }
+
+    for (int esi = k - 1; esi >= 0 && !decoder.IsComplete; esi--)
+    {
+        decoder.AddSymbol(0, esi, block.Span.Slice(esi * t, t));
+        sourceUsed++;
+    }
+
+    bool decoded = decoder.IsComplete && decoder.ToArray().AsSpan().SequenceEqual(block.Span);
+    if (decoded)
+    {
+        totals.BlocksDecoded++;
+        Console.WriteLine(FormattableString.Invariant($"  decoding: source block recovered exactly from {repairUsed} published repair symbols and {sourceUsed} source symbols"));
+    }
+    else
+    {
+        passed = false;
+        Console.WriteLine("  FAILED: the decoder did not reproduce the source block.");
+    }
+
+    return passed;
+}
+
+// The vector files print a source symbol as text, one character per octet, with '.' in place of
+// every octet outside printable ASCII.
+static string AsPrinted(ReadOnlySpan<byte> symbol)
+{
+    return string.Create(symbol.Length, symbol.ToArray(), static (chars, octets) =>
+    {
+        for (int i = 0; i < chars.Length; i++)
+        {
+            byte value = octets[i];
+            chars[i] = value >= 0x20 && value <= 0x7E ? (char)value : '.';
+        }
+    });
+}
+
+// The test data is kept in the "testdata" folder next to the solution file. It is not part of
+// the repository.
+static string LocateTestDataDirectory()
+{
+    for (string? directory = AppContext.BaseDirectory; directory is not null; directory = Path.GetDirectoryName(directory))
+    {
+        if (File.Exists(Path.Combine(directory, "RaptorQ.slnx")))
+        {
+            return Path.Combine(directory, "testdata");
+        }
+    }
+
+    return Path.Combine(Directory.GetCurrentDirectory(), "testdata");
+}
+
+internal sealed class Totals
+{
+    public int Source;
+    public int SourceMatched;
+    public int Repair;
+    public int RepairMatched;
+    public int BlocksDecoded;
+}
+
+internal readonly record struct VectorSymbol(int Esi, string Payload, int LineNumber);
+
+internal sealed class VectorFile
+{
+    private VectorFile(int sourceSymbols, int symbolSize, int repairSymbols, List<VectorSymbol> symbols)
+    {
+        SourceSymbols = sourceSymbols;
+        SymbolSize = symbolSize;
+        RepairSymbols = repairSymbols;
+        Symbols = symbols;
+    }
+
+    public int SourceSymbols { get; }
+
+    public int SymbolSize { get; }
+
+    public int RepairSymbols { get; }
+
+    public List<VectorSymbol> Symbols { get; }
+
+    // A vector file has three header lines,
+    //
+    //   Number of Source Symbols = 32
+    //   Symbol size = 246
+    //   Number of Repair Symbol = 96
+    //
+    // and then one line per symbol:
+    //
+    //   esi: 0031 |sym| |<payload>|
+    //
+    // The header is authoritative; the K, N and T in the file names are not always the same.
+    public static VectorFile Parse(string path)
+    {
+        const string PayloadStart = "|sym| |";
+
         int? sourceSymbols = null;
         int? symbolSize = null;
         int? repairSymbols = null;
-        var entries = new List<VectorSymbolEntry>();
+        var symbols = new List<VectorSymbol>();
 
         int lineNumber = 0;
-        foreach (string rawLine in File.ReadLines(path))
+        foreach (string line in File.ReadLines(path))
         {
             lineNumber++;
-            string line = rawLine.TrimEnd();
-            if (string.IsNullOrEmpty(line))
+            if (line.StartsWith("Number of Source Symbols", StringComparison.Ordinal))
             {
-                continue;
+                sourceSymbols = HeaderValue(line);
             }
-
-            if (line.StartsWith("Number of Source Symbols", StringComparison.OrdinalIgnoreCase))
+            else if (line.StartsWith("Symbol size", StringComparison.Ordinal))
             {
-                sourceSymbols = ParseHeaderValue(line, path, lineNumber);
-                continue;
+                symbolSize = HeaderValue(line);
             }
-
-            if (line.StartsWith("Symbol size", StringComparison.OrdinalIgnoreCase))
+            else if (line.StartsWith("Number of Repair Symbol", StringComparison.Ordinal))
             {
-                symbolSize = ParseHeaderValue(line, path, lineNumber);
-                continue;
+                repairSymbols = HeaderValue(line);
             }
-
-            if (line.StartsWith("Number of Repair Symbol", StringComparison.OrdinalIgnoreCase))
+            else if (line.StartsWith("esi:", StringComparison.Ordinal))
             {
-                repairSymbols = ParseHeaderValue(line, path, lineNumber);
-                continue;
-            }
+                int start = line.IndexOf(PayloadStart, StringComparison.Ordinal);
+                int end = line.LastIndexOf('|');
+                if (start < 0 || end < start + PayloadStart.Length)
+                {
+                    throw new FormatException(FormattableString.Invariant($"{path}({lineNumber}): not a symbol line."));
+                }
 
-            if (line.StartsWith("esi:", StringComparison.OrdinalIgnoreCase))
-            {
-                entries.Add(ParseSymbolEntry(line, path, lineNumber));
+                int esi = int.Parse(line.AsSpan(4, start - 4), NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite, CultureInfo.InvariantCulture);
+                symbols.Add(new VectorSymbol(esi, line.Substring(start + PayloadStart.Length, end - start - PayloadStart.Length), lineNumber));
             }
         }
 
         if (sourceSymbols is null || symbolSize is null || repairSymbols is null)
         {
-            throw new InvalidOperationException(FormattableString.Invariant($"Vector '{path}' is missing header fields (K/T/R)."));
+            throw new FormatException($"{path}: the header does not give K, T and R.");
         }
 
-        return (new VectorHeader(sourceSymbols.Value, symbolSize.Value, repairSymbols.Value), entries);
+        return new VectorFile(sourceSymbols.Value, symbolSize.Value, repairSymbols.Value, symbols);
     }
 
-    private static int ParseHeaderValue(string line, string path, int lineNumber)
+    private static int HeaderValue(string line)
     {
-        int equalsIndex = line.IndexOf('=');
-        if (equalsIndex < 0)
-        {
-            throw new InvalidOperationException(FormattableString.Invariant($"Malformed header line in {path}:{lineNumber}."));
-        }
-
-        string valueText = line[(equalsIndex + 1)..].Trim();
-        if (!int.TryParse(valueText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) || value < 0)
-        {
-            throw new InvalidOperationException(FormattableString.Invariant($"Invalid numeric value '{valueText}' in {path}:{lineNumber}."));
-        }
-
-        return value;
+        return int.Parse(line.AsSpan(line.IndexOf('=') + 1), NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite, CultureInfo.InvariantCulture);
     }
-
-    private static VectorSymbolEntry ParseSymbolEntry(string line, string path, int lineNumber)
-    {
-        const string marker = "|sym|";
-        int markerIndex = line.IndexOf(marker, StringComparison.Ordinal);
-        if (markerIndex < 0)
-        {
-            throw new InvalidOperationException(FormattableString.Invariant($"Malformed symbol line in {path}:{lineNumber}."));
-        }
-
-        string esiSegment = line[..markerIndex];
-        int colonIndex = esiSegment.IndexOf(':');
-        if (colonIndex < 0)
-        {
-            throw new InvalidOperationException(FormattableString.Invariant($"Missing ':' in ESI portion of {path}:{lineNumber}."));
-        }
-
-        string esiText = esiSegment[(colonIndex + 1)..].Trim();
-        if (!int.TryParse(esiText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int esi) || esi < 0)
-        {
-            throw new InvalidOperationException(FormattableString.Invariant($"Invalid ESI '{esiText}' in {path}:{lineNumber}."));
-        }
-
-        int payloadSearchStart = markerIndex + marker.Length;
-        int firstPipe = line.IndexOf('|', payloadSearchStart);
-        if (firstPipe < 0)
-        {
-            throw new InvalidOperationException(FormattableString.Invariant($"Missing payload delimiter in {path}:{lineNumber}."));
-        }
-
-        int secondPipe = line.IndexOf('|', firstPipe + 1);
-        if (secondPipe < 0)
-        {
-            throw new InvalidOperationException(FormattableString.Invariant($"Missing payload terminator in {path}:{lineNumber}."));
-        }
-
-        string payload = line[(firstPipe + 1)..secondPipe];
-        string trimmed = payload.Trim();
-        bool isHex = trimmed.Length > 0 && HexPayloadRegex.IsMatch(trimmed);
-
-        return new VectorSymbolEntry(lineNumber, esi, payload, isHex);
-    }
-
-    private bool ValidateHeader(ReadOnlySpan<byte> header, FountainPacketInfo info, FountainDescriptor descriptor, int expectedEsi, uint expectedSequence, bool includeOti, out string? error)
-    {
-        int offset = 0;
-
-        byte version = header[offset++];
-        if (version != _layout.Version)
-        {
-            error = FormattableString.Invariant($"Version mismatch: header={version}, expected={_layout.Version}.");
-            return false;
-        }
-
-        byte headerFlags = header[offset++];
-        if (headerFlags != (byte)info.Flags)
-        {
-            error = FormattableString.Invariant($"Flag mismatch: header=0x{headerFlags:X2}, info=0x{(byte)info.Flags:X2}.");
-            return false;
-        }
-
-        uint objectId = ReadUInt32(header.Slice(offset, 4));
-        if (objectId != info.ObjectId)
-        {
-            error = FormattableString.Invariant($"ObjectId mismatch: header=0x{objectId:X8}, info=0x{info.ObjectId:X8}.");
-            return false;
-        }
-        offset += 4;
-
-        if (_layout.IncludeOtiId)
-        {
-            uint otiId = ReadUInt32(header.Slice(offset, 4));
-            if (otiId != descriptor.OtiId)
-            {
-                error = FormattableString.Invariant($"OTI ID mismatch: header=0x{otiId:X8}, descriptor=0x{descriptor.OtiId:X8}.");
-                return false;
-            }
-            offset += 4;
-        }
-
-        if (_layout.IncludeSequence)
-        {
-            uint sequence = ReadUInt32(header.Slice(offset, 4));
-            if (sequence != info.Sequence || sequence != expectedSequence)
-            {
-                error = FormattableString.Invariant($"Sequence mismatch: header={sequence}, expected={expectedSequence}.");
-                return false;
-            }
-            offset += 4;
-        }
-        else if (info.Sequence != expectedSequence)
-        {
-            error = FormattableString.Invariant($"Sequence mismatch: info={info.Sequence}, expected={expectedSequence}.");
-            return false;
-        }
-
-        if (_layout.FpiIsRfc32)
-        {
-            (byte sbn, int esi) = DecodeFecPayloadId(header.Slice(offset, 4));
-            if (sbn != info.SourceBlockNumber)
-            {
-                error = FormattableString.Invariant($"Source block mismatch: header={sbn}, info={info.SourceBlockNumber}.");
-                return false;
-            }
-            if (esi != expectedEsi)
-            {
-                error = FormattableString.Invariant($"ESI mismatch in header: header={esi}, expected={expectedEsi}.");
-                return false;
-            }
-            offset += 4;
-        }
-
-        if (_layout.OtiInlineBytes > 0)
-        {
-            var otiSpan = header.Slice(offset, _layout.OtiInlineBytes);
-            if (includeOti)
-            {
-                uint f = ReadUInt32(otiSpan[..4]);
-                ushort t = ReadUInt16(otiSpan.Slice(4, 2));
-                byte z = otiSpan[6];
-                byte al = otiSpan[7];
-
-                if (f != descriptor.ObjectLength || t != descriptor.SymbolSize || z != descriptor.SourceBlocks || al != descriptor.Alignment)
-                {
-                    error = "Inline OTI value mismatch.";
-                    return false;
-                }
-
-                for (int i = 8; i < otiSpan.Length; i++)
-                {
-                    if (otiSpan[i] != 0)
-                    {
-                        error = "Inline OTI reserved bytes must be zero.";
-                        return false;
-                    }
-                }
-            }
-            else
-            {
-                for (int i = 0; i < otiSpan.Length; i++)
-                {
-                    if (otiSpan[i] != 0)
-                    {
-                        error = "Inline OTI segment must be zero when OtiInBand flag is clear.";
-                        return false;
-                    }
-                }
-            }
-        }
-
-        error = null;
-        return true;
-    }
-
-    private static bool TryParseHexPayload(string payload, Span<byte> destination, out string? error)
-    {
-        ReadOnlySpan<char> span = payload.AsSpan().Trim();
-        int index = 0;
-        int count = 0;
-
-        while (index < span.Length)
-        {
-            while (index < span.Length && char.IsWhiteSpace(span[index]))
-            {
-                index++;
-            }
-
-            if (index >= span.Length)
-            {
-                break;
-            }
-
-            if (count >= destination.Length)
-            {
-                error = FormattableString.Invariant($"Hex payload contains more than {destination.Length} bytes.");
-                return false;
-            }
-
-            if (index + 2 > span.Length)
-            {
-                error = "Incomplete hex byte at end of payload.";
-                return false;
-            }
-
-            if (!byte.TryParse(span.Slice(index, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte value))
-            {
-                error = FormattableString.Invariant($"Invalid hex pair '{span.Slice(index, 2).ToString()}' at offset {index}.");
-                return false;
-            }
-
-            destination[count++] = value;
-            index += 2;
-        }
-
-        if (count != destination.Length)
-        {
-            error = FormattableString.Invariant($"Hex payload contained {count} bytes (expected {destination.Length}).");
-            return false;
-        }
-
-        error = null;
-        return true;
-    }
-
-    private static int FindMismatch(ReadOnlySpan<byte> expected, ReadOnlySpan<byte> actual)
-    {
-        int count = Math.Min(expected.Length, actual.Length);
-        for (int i = 0; i < count; i++)
-        {
-            if (expected[i] != actual[i])
-            {
-                return i;
-            }
-        }
-
-        return count;
-    }
-
-    private static string ToHexString(ReadOnlySpan<byte> span)
-    {
-        if (span.IsEmpty)
-        {
-            return string.Empty;
-        }
-
-        char[] buffer = new char[span.Length * 3 - 1];
-        int index = 0;
-        for (int i = 0; i < span.Length; i++)
-        {
-            if (i > 0)
-            {
-                buffer[index++] = ' ';
-            }
-
-            byte value = span[i];
-            buffer[index++] = GetHexNibble(value >> 4);
-            buffer[index++] = GetHexNibble(value & 0xF);
-        }
-
-        return new string(buffer);
-    }
-
-    private static void DumpMismatchDebug(
-        IFountainEncoder encoder,
-        in FountainDescriptor descriptor,
-        int encodingSymbolId,
-        int symbolSize,
-        ReadOnlySpan<byte> expected,
-        ReadOnlySpan<byte> actual)
-    {
-        try
-        {
-            Type encoderType = encoder.GetType();
-            BindingFlags instanceFlags = BindingFlags.Instance | BindingFlags.NonPublic;
-            BindingFlags staticFlags = BindingFlags.Static | BindingFlags.NonPublic;
-
-            object? parameterSet = encoderType.GetField("_ps", instanceFlags)?.GetValue(encoder);
-            byte[]? intermediate = encoderType.GetField("_intermediate", instanceFlags)?.GetValue(encoder) as byte[];
-
-            if (parameterSet is null || intermediate is null)
-            {
-                Console.Error.WriteLine("    [debug] Unable to read encoder internals (parameter set or intermediate symbols null).");
-                return;
-            }
-
-            Type v1Type = typeof(RaptorQ.RaptorQ_Version1);
-            MethodInfo? translateMethod = v1Type.GetMethod("TranslateEncodingSymbolId", staticFlags);
-            MethodInfo? tupleMethod = v1Type.GetMethod("TupleGeneratorCreate", staticFlags);
-
-            if (translateMethod is null || tupleMethod is null)
-            {
-                Console.Error.WriteLine("    [debug] Unable to locate translation/tuple helpers via reflection.");
-                return;
-            }
-
-            object[] translateArgs = new object[] { parameterSet, encodingSymbolId };
-            int internalId = (int)translateMethod.Invoke(null, translateArgs)!;
-
-            object[] tupleArgs = new object[] { parameterSet, (uint)internalId };
-            object tuple = tupleMethod.Invoke(null, tupleArgs)!;
-            Type tupleType = tuple.GetType();
-
-            int degree = (int)tupleType.GetProperty("Degree", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
-            int a = (int)tupleType.GetProperty("A", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
-            int b = (int)tupleType.GetProperty("B", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
-            int extendedDegree = (int)tupleType.GetProperty("ExtendedDegree", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
-            int extendedA = (int)tupleType.GetProperty("ExtendedA", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
-            int extendedB = (int)tupleType.GetProperty("ExtendedB", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(tuple)!;
-
-            Type parameterType = parameterSet.GetType();
-            int w = (int)parameterType.GetProperty("W", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
-            int p = (int)parameterType.GetProperty("P", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
-            int p1 = (int)parameterType.GetProperty("P1", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
-            int k = (int)parameterType.GetProperty("K", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
-            int kPrime = (int)parameterType.GetProperty("KPrime", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(parameterSet)!;
-
-            var ltIndices = new List<int>();
-            if (degree > 0)
-            {
-                int current = b;
-                ltIndices.Add(current);
-                for (int j = 1; j < degree; j++)
-                {
-                    current += a;
-                    if (current >= w)
-                    {
-                        current -= w;
-                    }
-                    ltIndices.Add(current);
-                }
-            }
-
-            var piIndices = new List<int>();
-            if (extendedDegree > 0 && p > 0)
-            {
-                int current = extendedB;
-                while (current >= p)
-                {
-                    current = (current + extendedA) % p1;
-                }
-                piIndices.Add(current);
-
-                for (int j = 1; j < extendedDegree; j++)
-                {
-                    current = (current + extendedA) % p1;
-                    while (current >= p)
-                    {
-                        current = (current + extendedA) % p1;
-                    }
-                    piIndices.Add(current);
-                }
-            }
-
-            Span<byte> recomputed = symbolSize <= 512 ? stackalloc byte[symbolSize] : new byte[symbolSize];
-            recomputed.Clear();
-
-            if (ltIndices.Count > 0)
-            {
-                ReadOnlySpan<byte> first = new ReadOnlySpan<byte>(intermediate, ltIndices[0] * symbolSize, symbolSize);
-                first.CopyTo(recomputed);
-                for (int i = 1; i < ltIndices.Count; i++)
-                {
-                    var span = new ReadOnlySpan<byte>(intermediate, ltIndices[i] * symbolSize, symbolSize);
-                    for (int j = 0; j < symbolSize; j++)
-                    {
-                        recomputed[j] ^= span[j];
-                    }
-                }
-            }
-
-            foreach (int idx in piIndices)
-            {
-                var span = new ReadOnlySpan<byte>(intermediate, (w + idx) * symbolSize, symbolSize);
-                for (int j = 0; j < symbolSize; j++)
-                {
-                    recomputed[j] ^= span[j];
-                }
-            }
-
-            var delta = new byte[symbolSize];
-            for (int i = 0; i < symbolSize; i++)
-            {
-                byte expectedByte = i < expected.Length ? expected[i] : (byte)0;
-                byte actualByte = i < actual.Length ? actual[i] : (byte)0;
-                delta[i] = (byte)(expectedByte ^ actualByte);
-            }
-
-            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] K={k} K'={kPrime} W={w} P={p} P1={p1} internalId={internalId}"));
-            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] tuple: d={degree}, a={a}, b={b}, d1={extendedDegree}, a1={extendedA}, b1={extendedB}"));
-            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] LT indices : {string.Join(", ", ltIndices)}"));
-            foreach (int idx in ltIndices)
-            {
-                var span = new ReadOnlySpan<byte>(intermediate, idx * symbolSize, symbolSize);
-                Console.Error.WriteLine(FormattableString.Invariant($"      [debug] LT[{idx}] = {ToHexString(span)}"));
-            }
-            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] PI indices : {string.Join(", ", piIndices)}"));
-            foreach (int idx in piIndices)
-            {
-                var span = new ReadOnlySpan<byte>(intermediate, (w + idx) * symbolSize, symbolSize);
-                Console.Error.WriteLine(FormattableString.Invariant($"      [debug] PI[{idx}] = {ToHexString(span)}"));
-            }
-            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] recomposed : {ToHexString(recomputed)}"));
-            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] delta      : {ToHexString(delta)}"));
-            foreach (int idx in piIndices)
-            {
-                var span = new ReadOnlySpan<byte>(intermediate, (w + idx) * symbolSize, symbolSize);
-                bool cancels = true;
-                for (int i = 0; i < symbolSize; i++)
-                {
-                    if ((span[i] ^ delta[i]) != 0)
-                    {
-                        cancels = false;
-                        break;
-                    }
-                }
-                Console.Error.WriteLine(FormattableString.Invariant($"      [debug] delta ⊕ PI[{idx}] == 0 ? {cancels}"));
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine(FormattableString.Invariant($"    [debug] Reflection debug failed: {ex.Message}"));
-        }
-    }
-
-    private static char GetHexNibble(int value)
-    {
-        value &= 0xF;
-        return (char)(value < 10 ? ('0' + value) : ('A' + (value - 10)));
-    }
-
-    private static uint ReadUInt32(ReadOnlySpan<byte> span) => BinaryPrimitives.ReadUInt32BigEndian(span);
-    private static ushort ReadUInt16(ReadOnlySpan<byte> span) => BinaryPrimitives.ReadUInt16BigEndian(span);
-
-    private static (byte Sbn, int Esi) DecodeFecPayloadId(ReadOnlySpan<byte> span)
-    {
-        if (span.Length < 4)
-        {
-            throw new ArgumentException("FEC Payload ID span must be 4 bytes.", nameof(span));
-        }
-
-        byte sbn = span[0];
-        int esi = (span[1] << 16) | (span[2] << 8) | span[3];
-        return (sbn, esi);
-    }
-
-    private readonly record struct VectorHeader(int SourceSymbolCount, int SymbolSize, int RepairSymbolCount);
-    private readonly record struct VectorSymbolEntry(int LineNumber, int Esi, string Payload, bool IsHex);
 }
