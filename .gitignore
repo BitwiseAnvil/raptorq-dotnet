@@ -367,3 +367,7 @@ FodyWeavers.xsd
 
 # Local tool state
 .serena/
+
+# Interop check with the Rust raptorq crate: build output and exchanged data
+/interop/rust/target/
+/interop/data/

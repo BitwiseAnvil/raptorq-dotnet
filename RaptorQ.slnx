@@ -12,6 +12,7 @@
   </Folder>
   <Project Path="RaptorQ.Example/RaptorQ.Example.csproj" />
   <Project Path="RaptorQ.Benchmarks/RaptorQ.Benchmarks.csproj" />
+  <Project Path="RaptorQ.Interop/RaptorQ.Interop.csproj" />
   <Project Path="RaptorQ.Tests/RaptorQ.Tests.csproj" />
   <Project Path="RaptorQ.TestVectorVerifier/RaptorQ.TestVectorVerifier.csproj" />
   <Project Path="RaptorQ/RaptorQ.csproj" />

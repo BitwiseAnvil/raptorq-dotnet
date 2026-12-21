@@ -3,6 +3,10 @@
 A C# implementation of RaptorQ, the forward error correction code of
 [RFC 6330](https://www.rfc-editor.org/rfc/rfc6330). No dependencies.
 
+Built by **[Steven Cheatham](https://stevencheatham.com/)** of
+**[Bitwise Anvil LLC](https://bitwiseanvil.com/)**. If you like what you see,
+[let's talk](#work-with-bitwise-anvil) about what we can build for you.
+
 RaptorQ is a fountain code. The sender turns a file into packets and can keep producing new ones
 for as long as it likes. The receiver rebuilds the file from any set of them that is large enough:
 it does not matter which packets were lost, only how many arrived. In almost every case the
@@ -114,6 +118,18 @@ encoding symbol of five source blocks, with 32 to 8,192 source symbols and symbo
 This shows agreement with the reference output. It is not a certification; there is no body that
 certifies RFC 6330 implementations.
 
+**Another implementation.** The same objects were encoded with this library and with the Rust
+[`raptorq`](https://github.com/cberner/raptorq) crate by Christopher Berner, version 2.0.2. Across
+19 configurations, from a one-symbol block to the largest block of 56,403 symbols, with up to 255
+source blocks and with sub-blocks, all 763,798 packets are identical. Each decoder also rebuilds
+every object from the other encoder's repair packets alone. To repeat it (needs `cargo`):
+
+```sh
+dotnet run --project RaptorQ.Interop -c Release -- export interop/data
+cargo run --release --manifest-path interop/rust/Cargo.toml -- interop/data
+dotnet run --project RaptorQ.Interop -c Release -- import interop/data
+```
+
 **The constant tables.** The 477 rows of systematic indices, the four random number tables, the
 degree distribution and the two GF(256) tables were compared entry by entry with the text of the
 RFC. The unit tests pin them by SHA-256.
@@ -188,6 +204,21 @@ The code was written by AI coding agents working from the text of RFC 6330, dire
 by Steven Cheatham. The first version, from September 2025, already reproduced the test vectors.
 The solver, the support for several source blocks and sub-blocks, the wire formats and the public
 API were rebuilt in December 2026 to cover the whole standard. The commit history shows each step.
+
+## Work with Bitwise Anvil
+
+This library is built by **[Steven Cheatham](https://stevencheatham.com/)** of
+**[Bitwise Anvil LLC](https://bitwiseanvil.com/)**: *Precision software, forged to last.*
+
+It is a working example of what we do: software written with AI coding agents and then proven,
+with evidence anyone can rerun, before a name goes on it. Bitwise Anvil offers systems
+architecture, advisory, development and audits for companies that run on software.
+
+- **Work with Bitwise Anvil:** [bitwiseanvil.com](https://bitwiseanvil.com/) ·
+  [contact@bitwiseanvil.com](mailto:contact@bitwiseanvil.com)
+- **Connect with Steven:** [LinkedIn](https://www.linkedin.com/in/stevencheatham/) ·
+  [X](https://x.com/StevenCheatham) ·
+  [steven@stevencheatham.com](mailto:steven@stevencheatham.com)
 
 ## License
 
