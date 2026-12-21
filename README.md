@@ -158,40 +158,26 @@ exact, so it recovers a block whenever the received symbols determine it.
 
 ## Speed
 
-One source block, one thread, best of 5 runs, on an AMD Ryzen 9 5950X with .NET 10.0.16. MB is
-1,000,000 octets. "Prepare" is the one-time cost per block before its first repair symbol; source
-symbols cost nothing, because they are the file. "Decode" is with every tenth source symbol lost
-and replaced by a repair symbol.
+One source block, one thread, best of 5 runs, on an AMD Ryzen 9 5950X with .NET 10.0.16. Rates are
+in gigabits per second of object data (1 Gbit/s is 125 MB/s). "Prepare" is the one-time work per
+block before its first repair symbol; source symbols cost nothing, because they are the file.
+"Decode" is with every tenth source symbol lost and replaced by a repair symbol.
 
-The second set of columns is the Rust [`raptorq`](https://github.com/cberner/raptorq) crate 2.0.2
-on the same machine, built with `--release`, link-time optimization and `target-cpu=native`, and
-measured the same way through its `Encoder` and `Decoder`.
-
-| Source symbols | Symbol size | Block | Prepare | Decode | Repair symbols | Rust: prepare | Rust: decode | Rust: repair symbols |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 1,280 | 0.13 MB | 0.5 ms | 0.4 ms | 2,400 MB/s | 0.3 ms | 0.3 ms | 3,300 MB/s |
-| 1,000 | 1,280 | 1.28 MB | 2.9 ms | 2.9 ms | 2,300 MB/s | 2.5 ms | 3.0 ms | 2,400 MB/s |
-| 10,000 | 1,280 | 12.8 MB | 21 ms | 23 ms | 3,800 MB/s | 34 ms | 37 ms | 1,400 MB/s |
-| 56,403 | 1,280 | 72.2 MB | 228 ms | 228 ms | 1,700 MB/s | 297 ms | 373 ms | 920 MB/s |
-| 10,000 | 64 | 0.64 MB | 6.7 ms | 6.9 ms | 810 MB/s | 23 ms | 21 ms | 160 MB/s |
-| 56,403 | 64 | 3.61 MB | 78 ms | 76 ms | 410 MB/s | 170 ms | 174 ms | 120 MB/s |
-
-From 10,000 symbols up, this library is 1.3 to 3 times faster than the Rust crate at preparing
-and decoding a block. The Rust crate is faster on small blocks, and it has an optional
-precomputed encoding plan that these measurements do not use. A 12.8 MB block is prepared or
-decoded at about 550 to 600 MB/s.
+| Source symbols | Symbol size | Block | Prepare | Decode | Repair symbols |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1,280 | 0.13 MB | 0.5 ms (2.2 Gbit/s) | 0.4 ms (2.3 Gbit/s) | 19 Gbit/s |
+| 1,000 | 1,280 | 1.28 MB | 2.9 ms (3.5 Gbit/s) | 2.9 ms (3.5 Gbit/s) | 18 Gbit/s |
+| 10,000 | 1,280 | 12.8 MB | 21 ms (4.8 Gbit/s) | 23 ms (4.4 Gbit/s) | 30 Gbit/s |
+| 56,403 | 1,280 | 72.2 MB | 228 ms (2.5 Gbit/s) | 228 ms (2.5 Gbit/s) | 13 Gbit/s |
+| 10,000 | 64 | 0.64 MB | 6.7 ms (0.76 Gbit/s) | 6.9 ms (0.74 Gbit/s) | 6.5 Gbit/s |
+| 56,403 | 64 | 3.61 MB | 78 ms (0.37 Gbit/s) | 76 ms (0.38 Gbit/s) | 3.3 Gbit/s |
 
 The arithmetic on symbols uses the processor's byte-shuffle instruction directly: AVX-512 where it
 exists, AVX2 otherwise, NEON on Arm. The solver is the sparse inactivation method of RFC 6330
 section 5.4.2; for the largest block it reduces a system of 57,326 unknowns to a dense core of
 about 500.
 
-Reproduce both sets of numbers:
-
-```sh
-dotnet run --project RaptorQ.Benchmarks -c Release
-RUSTFLAGS="-C target-cpu=native" cargo run --release --manifest-path interop/rust/Cargo.toml --bin bench
-```
+Reproduce with `dotnet run --project RaptorQ.Benchmarks -c Release`.
 
 ## Limits
 
