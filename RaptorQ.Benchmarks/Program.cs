@@ -7,6 +7,10 @@ using RaptorQ;
 //   dotnet run --project RaptorQ.Benchmarks -c Release
 //       Encoding and decoding speed for a range of block sizes.
 //
+//   dotnet run --project RaptorQ.Benchmarks -c Release -- packets
+//       The cost per packet, for small groups of packets: producing one repair packet, preparing
+//       a group before its first repair packet, and rebuilding a group after one packet was lost.
+//
 //   dotnet run --project RaptorQ.Benchmarks -c Release -- failure-rate <K> <trials>
 //       How often the decoder fails with K, K + 1 and K + 2 randomly chosen symbols, for comparison
 //       with the bounds of RFC 6330 section 5.8. Use a K from Table 2 of the RFC (10, 26, 101, ...)
@@ -20,9 +24,15 @@ if (args.Length == 3 && args[0] == "failure-rate")
     return 0;
 }
 
+if (args.Length == 1 && args[0] == "packets")
+{
+    PacketCosts();
+    return 0;
+}
+
 if (args.Length != 0)
 {
-    Console.Error.WriteLine("Usage: RaptorQ.Benchmarks [failure-rate <K> <trials>]");
+    Console.Error.WriteLine("Usage: RaptorQ.Benchmarks [packets | failure-rate <K> <trials>]");
     return 1;
 }
 
@@ -84,6 +94,93 @@ static void Speed()
 
         Console.WriteLine(
             $"| {k:N0} | {t:N0} | {megabytes:F2} MB | {prepare * 1000:F1} ms ({megabytes / prepare:F0} MB/s) | {repairCount * t / 1e6 / repair:F0} MB/s | {lossy * 1000:F1} ms ({megabytes / lossy:F0} MB/s) | {repairOnly * 1000:F1} ms ({megabytes / repairOnly:F0} MB/s) |");
+    }
+}
+
+static void PacketCosts()
+{
+    const int T = 1280;
+    static double Microseconds(long ticks) => ticks * 1e6 / Stopwatch.Frequency;
+    int[] groups = { 10, 20, 50, 100, 1000 };
+
+    Console.WriteLine("Packets of 1,280 octets, one thread, median of many runs. Times in microseconds.");
+    Console.WriteLine();
+    Console.WriteLine("| Packets in the group | Prepare the group | One repair packet | One source packet | Rebuild after 1 lost |");
+    Console.WriteLine("|---:|---:|---:|---:|---:|");
+
+    // The first pass only warms up the runtime's compiler; the second is reported.
+    for (int pass = 0; pass < 2; pass++)
+    {
+        foreach (int k in groups)
+        {
+            byte[] data = new byte[k * T];
+            new Random(k).NextBytes(data);
+            var information = new ObjectTransmissionInformation(data.Length, T, 1, 1, 4);
+            byte[] symbol = new byte[T];
+            int runs = k <= 100 ? 6000 : 600;
+
+            double[] prepare = new double[runs];
+            for (int i = 0; i < runs; i++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                var fresh = new RaptorQEncoder(data, information);
+                fresh.WriteSymbol(0, k, symbol);
+                prepare[i] = Microseconds(Stopwatch.GetTimestamp() - start);
+            }
+
+            var encoder = new RaptorQEncoder(data, information);
+            encoder.WriteSymbol(0, k, symbol);
+
+            const int Count = 400_000;
+            long begin = Stopwatch.GetTimestamp();
+            for (int i = 0; i < Count; i++)
+            {
+                encoder.WriteSymbol(0, k + (i & 1023), symbol);
+            }
+
+            double repair = Microseconds(Stopwatch.GetTimestamp() - begin) / Count;
+
+            begin = Stopwatch.GetTimestamp();
+            for (int i = 0; i < Count; i++)
+            {
+                encoder.WriteSymbol(0, i % k, symbol);
+            }
+
+            double source = Microseconds(Stopwatch.GetTimestamp() - begin) / Count;
+
+            byte[][] packets = new byte[k + 4][];
+            for (int i = 0; i < packets.Length; i++)
+            {
+                packets[i] = new byte[T];
+                encoder.WriteSymbol(0, i, packets[i]);
+            }
+
+            // The first source packet is lost; repair packets arrive until the group is rebuilt.
+            double[] rebuild = new double[runs];
+            for (int r = 0; r < runs; r++)
+            {
+                var decoder = new RaptorQDecoder(information);
+                for (int j = 1; j < k; j++)
+                {
+                    decoder.AddSymbol(0, j, packets[j]);
+                }
+
+                long start = Stopwatch.GetTimestamp();
+                for (int next = k; !decoder.IsComplete; next++)
+                {
+                    decoder.AddSymbol(0, next, packets[next]);
+                }
+
+                rebuild[r] = Microseconds(Stopwatch.GetTimestamp() - start);
+            }
+
+            if (pass == 1)
+            {
+                Array.Sort(prepare);
+                Array.Sort(rebuild);
+                Console.WriteLine($"| {k:N0} | {prepare[runs / 2]:F1} | {repair:F2} | {source:F2} | {rebuild[runs / 2]:F1} |");
+            }
+        }
     }
 }
 

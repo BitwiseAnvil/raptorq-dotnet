@@ -179,6 +179,22 @@ about 500.
 
 Reproduce with `dotnet run --project RaptorQ.Benchmarks -c Release`.
 
+### Cost per packet
+
+For small groups of packets, as in a game or a live stream, the cost in time matters more than the
+rate. Packets of 1,280 octets, same machine, median of several thousand runs
+(`dotnet run --project RaptorQ.Benchmarks -c Release -- packets`):
+
+| Packets in the group | Prepare the group | Rebuild after one lost packet |
+| ---: | ---: | ---: |
+| 10 | about 17 microseconds | about 16 microseconds |
+| 20 | about 30 microseconds | about 30 microseconds |
+| 100 | about 110 microseconds | about 170 microseconds |
+| 1,000 | about 1.5 ms | about 1.8 ms |
+
+A source packet is the data itself and costs nothing to produce. A repair packet takes about a
+quarter of a microsecond. A receiver that loses nothing does no decoding at all.
+
 ## Limits
 
 - A block is held in memory while it is encoded or decoded, and solving needs working memory of
