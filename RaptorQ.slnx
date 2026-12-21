@@ -7,9 +7,8 @@
   <Folder Name="/Solution Items/">
     <File Path=".gitignore" />
     <File Path="AGENTS.md" />
-    <File Path="IMPLEMENTATION_CHECKLIST.md" />
-    <File Path="IMPLEMENTATION_PLAN.md" />
-    <File Path="Prompt.txt" />
+    <File Path="LICENSE" />
+    <File Path="README.md" />
   </Folder>
   <Project Path="RaptorQ.Example/RaptorQ.Example.csproj" />
   <Project Path="RaptorQ.Runner/RaptorQ.Runner.csproj" />
