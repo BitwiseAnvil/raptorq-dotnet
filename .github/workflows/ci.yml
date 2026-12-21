@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # x64 on Linux and Windows, Arm64 on macOS, so both sets of vector instructions are run.
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build
+        run: dotnet build RaptorQ.slnx -c Release
+
+      - name: Unit tests
+        run: dotnet test RaptorQ.slnx -c Release --no-build
+
+      # The official test vectors and dickens.txt are downloaded from their publishers and
+      # checked against pinned SHA-256 values. The cache only spares those servers.
+      - name: Restore test vectors
+        uses: actions/cache@v6
+        with:
+          path: testdata
+          key: testdata-${{ hashFiles('RaptorQ.TestVectorVerifier/TestVectorFiles.cs') }}
+          enableCrossOsArchive: true
+
+      - name: Official test vectors
+        run: dotnet run --project RaptorQ.TestVectorVerifier -c Release --no-build
+
+      - name: Example
+        run: dotnet run --project RaptorQ.Example -c Release --no-build

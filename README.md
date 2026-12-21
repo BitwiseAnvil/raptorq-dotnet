@@ -1,105 +1,194 @@
-# RaptorQ_Version1 — High‑Performance RFC 6330 Implementation (C#)
+# RaptorQ for .NET
 
-This repository implements **RaptorQ** (IETF **RFC 6330**) with a strong focus on **throughput and low latency** for both encoding and decoding, particularly for **repair symbol** generation and ingestion. It incorporates a new performance plan that targets the exact hot spots surfaced by your profiler in:
+A C# implementation of RaptorQ, the forward error correction code of
+[RFC 6330](https://www.rfc-editor.org/rfc/rfc6330). No dependencies.
 
-- `RaptorQ.RaptorQ_Version1.SolveLinearSystem(Span<byte> A, Span<byte> D, int T, ref RaptorQParameterSet p, Span<byte> workspace, Span<int> perm)`
-- `Program.Main(string[])` (no changes needed per profile)
+RaptorQ is a fountain code. The sender turns a file into packets and can keep producing new ones
+for as long as it likes. The receiver rebuilds the file from any set of them that is large enough:
+it does not matter which packets were lost, only how many arrived. In almost every case the
+receiver needs no more packets than the file would have filled without any coding.
 
-> **Status**: RFC‑compliant data path; aggressive optimizations scheduled (see `IMPLEMENTATION_PLAN.md` and `IMPLEMENTATION_CHECKLIST.md`).
+This suits one-way links, multicast, and any link where asking for a retransmission is slow or
+impossible.
 
----
+## Install
 
-## What’s new (highlights)
-
-- **Repair symbol fast path**: batched Enc[] generation, vectorized XOR reductions, and tuple caching to cut memory traffic.
-- **Hybrid sparse↔dense solver**: dynamic phase switching, deferring row ops, and HDPC block batching per RFC §5.3.3.3 / §5.4.2.
-- **SIMD GF(256) backend**: vectorized XOR and byte‑wise GF multiply based on RFC tables (**OCT_LOG/OCT_EXP**, RFC §5.7) with CPU dispatch.
-- **Cache‑aware memory layout**: contiguous, aligned symbol store; row‑major byte‑slices sized to `T` with 32/64‑byte alignment.
-
-See the detailed plan in `IMPLEMENTATION_PLAN.md`.
-
----
-
-## RFC 6330 essentials we implement
-
-Key parameters (RFC §5.1, §5.3.3.3, §5.6):
-
-- `K` — source symbols per block; `K'` — extended source block size (source + padding). `K'_max = 56,403` (RFC §5.1).  
-- Intermediate symbols: `L = K' + S + H`.  
-- Partition: `W` LT symbols, `P = L − W` PI symbols, with `P1` the **smallest prime** ≥ `P`.  
-- Counts (derived from **Table 2** in RFC §5.6): `S = S(K')` (prime), `H = H(K')`, `W = W(K')`.
-- Indexing:  
-  - `B = W − S`, `U = P − H`.  
-  - `C[0..B−1]` LT‑not‑LDPC, `C[B..B+S−1]` LDPC (also LT), `C[W..W+U−1]` PI‑not‑HDPC, `C[L−H..L−1]` HDPC (also PI) (RFC §5.3.3.3).
-
-**FEC Payload ID** (RFC §3.2, §4.4.2):
-
-- `SBN` (8 bits) and `ESI` (24 bits).  
-- `ESI ∈ [0..K−1]` → source symbols; `ESI ≥ K` → repair symbols.
-
-**Encoding symbol generator** (RFC §5.3.5.3): for tuple `(d,a,b,d1,a1,b1)`
-```
-result = C[b]
-repeat d-1 times: b=(b+a)%W; result+=C[b]
-while b1 ≥ P: b1 = (b1+a1)%P1
-result += C[W+b1]
-repeat d1-1 times: b1=(b1+a1)%P1; while b1 ≥ P: b1=(b1+a1)%P1; result += C[W+b1]
-```
-(‘+’ is symbol XOR; RFC §5.7).
-
-**Tuple generator** (RFC §5.3.5.4): with systematic index `J(K')` (RFC §5.6):
-```
-A = 53591 + 997*J; if A even, A++
-B = 10267*(J+1)
-y = (B + X*A) mod 2^32
-v = Rand[y,0,2^20]; d = Deg[v]
-a = 1 + Rand[y,1,W-1]; b = Rand[y,2,W]
-d1 = (d < 4) ? 2 + Rand[X,3,2] : 2
-a1 = 1 + Rand[X,4,P1-1]; b1 = Rand[X,5,P1]
+```sh
+dotnet add package RaptorQ --prerelease
 ```
 
-**Matrix for intermediate symbols** (RFC §5.3.3.4.2): Build `A` using LDPC block `G_LDPC,1 | I_S | G_LDPC,2`, HDPC block `G_HDPC | I_H` with `G_HDPC = MT·GAMMA`, and the `G_ENC` rows. Solve `A*C = D` for intermediate symbols `C` (over GF(256)).
+The package targets .NET 10.
 
-**Octet arithmetic (GF(256))** (RFC §5.7): addition is XOR; multiplication via `OCT_LOG`/`OCT_EXP`; `α=2`, `α^i = OCT_EXP[i]`.
+## Use
 
-> Full citations are in each file footnotes.
+```csharp
+using RaptorQ;
 
----
+byte[] file = File.ReadAllBytes("input.bin");
 
-## Performance work informed by your profiler
+// --- Sender ---
+var encoder = new RaptorQEncoder(file, symbolSize: 1280);
 
-**Bottleneck**: `SolveLinearSystem` (forward elimination/back substitution); nested loops, repeated memory walks; sub‑optimal sparse/dense split; extra work extracting non‑zero columns & permutations; SIMD not centered on hottest spans. **Main** loop is acceptable; no changes required.
+// The receiver needs these 12 octets before it can decode. Send them any way you like.
+byte[] transmissionInformation = encoder.TransmissionInformation.ToArray();
 
-**Actions (short list)**
-- Tune **sparse↔dense kernel selection** based on live density and row‑nnz thresholds.
-- **Defer row ops** and batch **HDPC** processing as recommended in RFC §5.4.2.2.
-- Vectorize inner loops; ensure symbol store layout matches 32B/64B/128B lanes.
-- Cache tuple→index streams for repair symbols; batch Enc[] for multiple ESIs.
+// A packet is a 4-octet payload ID followed by one symbol.
+byte[] packet = new byte[PayloadId.EncodedLength + encoder.SymbolSize];
 
-See `IMPLEMENTATION_PLAN.md` for concrete tasks and acceptance criteria.
+for (int sbn = 0; sbn < encoder.SourceBlockCount; sbn++)
+{
+    int sourceSymbols = encoder.GetSourceSymbolCount(sbn);
 
----
+    // Symbols 0 to K-1 are the file itself. Every higher number, up to 16,777,215, is a repair
+    // symbol. Send as many as the link is expected to lose, or keep going until told to stop.
+    for (int esi = 0; esi < sourceSymbols + 20; esi++)
+    {
+        int length = encoder.WritePacket(sbn, esi, packet);
+        Send(packet.AsSpan(0, length));
+    }
+}
 
-## Build & run
+// --- Receiver ---
+var decoder = new RaptorQDecoder(ObjectTransmissionInformation.Parse(transmissionInformation));
 
-- **.NET**: 8 or newer recommended (`System.Runtime.Intrinsics` dispatch to SSE2/SSSE3/AVX2; scalar fallback).  
-- Build the solution, then run the sample: `Example Program.cs` simulates loss, emits packets with `TryWriteNextPacket`, and feeds `decoder.Ingest`. Timing via `Stopwatch` (per profile, no changes needed).
+while (!decoder.IsComplete)
+{
+    decoder.AddPacket(Receive()); // any order, duplicates are ignored
+}
 
----
+byte[] received = decoder.ToArray();
+```
 
-## Project layout
+`RaptorQ.Example` in this repository is a complete program that does this over a simulated link
+that loses one packet in ten.
 
-- `RaptorQ/` — Encoder, Decoder, Tuple RNG, GF(256) backend, Linear Solver, Packetizer.
-- `examples/Example Program.cs` — loss simulation & end‑to‑end demo.
-- `AGENTS.md` — responsibilities & APIs per component.
-- `IMPLEMENTATION_PLAN.md` — step‑by‑step optimization plan.
-- `IMPLEMENTATION_CHECKLIST.md` — practical to‑do and validation list.
+### The terms
 
----
+- **Symbol.** The unit of data: `symbolSize` octets. Choose it so that a packet fits the link, for
+  example 1,280 for UDP.
+- **Source block.** A file is split into source blocks of at most 56,403 symbols each, and each
+  block is coded on its own. `ObjectTransmissionInformation.Create` uses as few blocks as possible.
+  `ObjectTransmissionInformation.Derive` runs the algorithm of RFC 6330 section 4.3, which also
+  limits the memory a receiver needs.
+- **SBN and ESI.** A symbol is identified by its Source Block Number and its Encoding Symbol ID.
+  Together they are the 4-octet FEC Payload ID at the start of each packet.
+- **Object Transmission Information.** The file length, symbol size and partitioning: 12 octets in
+  the format of RFC 6330 section 3.3.
 
-## References
+### The API
 
-- RFC 6330 — *RaptorQ Forward Error Correction Scheme for Object Delivery*, August 2011 (Sections §3.2, §4.4.2, §5.1, §5.3.3.3, §5.3.3.4.2, §5.3.5.3, §5.3.5.4, §5.7).  
-- RFC 6681 — *Raptor FEC Schemes for FECFRAME* (FEC payload ID fielding).
+| Type | Purpose |
+| --- | --- |
+| `RaptorQEncoder` | Produces the symbols and packets of one object, from memory or from a stream. |
+| `RaptorQDecoder` | Rebuilds one object from symbols or packets. |
+| `ObjectTransmissionInformation` | The parameters both sides must share, and their 12-octet encoding. |
+| `PayloadId` | The SBN and ESI of a packet, and their 4-octet encoding. |
 
-See in‑file citations for pinpoint locations.
+The encoder is safe to call from several threads. A decoder is not.
+
+The decoder trusts what it is given. It cannot tell a corrupted symbol from a good one, and one
+corrupted symbol can corrupt the whole file. Check packets, or the finished file, with a checksum
+or signature of your own.
+
+## What has been checked
+
+Run all of it yourself:
+
+```sh
+dotnet test RaptorQ.slnx -c Release
+dotnet run --project RaptorQ.TestVectorVerifier -c Release
+```
+
+**Qualcomm's test vectors.** Qualcomm, the employer of two of the RFC's five authors, published
+five files of expected output in 3GPP contribution
+[S4-120717](https://www.3gpp.org/ftp/tsg_sa/WG4_CODEC/TSGS4_69/Docs/S4-120717.zip): every
+encoding symbol of five source blocks, with 32 to 8,192 source symbols and symbol sizes from 32 to
+256 octets. The verifier downloads them, checks them against pinned SHA-256 values, and then:
+
+- produces every listed symbol with this library. All 24,772 repair symbols match octet for
+  octet. The 9,632 source symbols are printed in the files as text, and match in that form.
+- decodes each of the five blocks from published symbols rather than from this library's own
+  output. Four are recovered from repair symbols alone. The fifth file lists fewer repair symbols
+  than source symbols, so source symbols make up the rest. All five are recovered exactly.
+
+This shows agreement with the reference output. It is not a certification; there is no body that
+certifies RFC 6330 implementations.
+
+**The constant tables.** The 477 rows of systematic indices, the four random number tables, the
+degree distribution and the two GF(256) tables were compared entry by entry with the text of the
+RFC. The unit tests pin them by SHA-256.
+
+**The pre-coding relationships.** A unit test builds the constraint matrix of section 5.3.3.4.2 as
+a full matrix, straight from the definitions, and checks that the library's intermediate symbols
+satisfy every row. The library itself never builds that matrix.
+
+**Block sizes.** Round trips through encoder and decoder at every block size from 1 to 300
+symbols, at sizes taken from across the RFC's parameter table up to the largest block of 56,403
+symbols, with several source blocks, with sub-blocks, and with lost, duplicated and reordered
+packets.
+
+**Decoder failure rates.** RFC 6330 section 5.8 limits how often a decoder may fail to recover a
+block of K source symbols from randomly chosen symbols. Measured with
+`dotnet run --project RaptorQ.Benchmarks -c Release -- failure-rate <K> <trials>`:
+
+| Symbols received | RFC 6330 allows | K = 10, 3,000,000 trials | K = 101, 1,000,000 trials | K = 1,002, 100,000 trials |
+| --- | --- | --- | --- | --- |
+| K | 1 failure in 100 | 1 in 159 | 1 in 162 | 1 in 207 |
+| K + 1 | 1 in 10,000 | 1 in 31,579 | 1 in 25,000 | 1 in 100,000 |
+| K + 2 | 1 in 1,000,000 | none | none | none |
+
+The third limit is too small to confirm with this many trials; no failure was seen. The solver is
+exact, so it recovers a block whenever the received symbols determine it.
+
+## Speed
+
+One source block, one thread, on an AMD Ryzen 9 5950X with .NET 10.0.16. Reproduce with
+`dotnet run --project RaptorQ.Benchmarks -c Release`. MB is 1,000,000 octets.
+
+| Source symbols | Symbol size | Block | Prepare encoder | Repair symbols | Decode, 10% lost | Decode, repair symbols only |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1,280 | 0.13 MB | 0.8 ms | 2,400 MB/s | 0.8 ms | 0.9 ms |
+| 1,000 | 1,280 | 1.28 MB | 4.7 ms | 2,300 MB/s | 5.2 ms | 6.0 ms |
+| 10,000 | 1,280 | 12.8 MB | 49 ms | 3,800 MB/s | 52 ms | 59 ms |
+| 56,403 | 1,280 | 72.2 MB | 402 ms | 1,400 MB/s | 395 ms | 427 ms |
+| 10,000 | 64 | 0.64 MB | 12 ms | 810 MB/s | 12 ms | 13 ms |
+| 56,403 | 64 | 3.61 MB | 137 ms | 780 MB/s | 147 ms | 138 ms |
+
+"Prepare encoder" is the one-time cost per block before its first repair symbol. Source symbols
+cost nothing: they are the file. For blocks of 1,000 symbols and more at 1,280 octets, preparing
+and decoding run at 170 to 270 MB/s.
+
+## Limits
+
+- A block is held in memory while it is encoded or decoded, and solving needs working memory of
+  a few times the size of the block.
+- `RaptorQEncoder` over an array and `RaptorQDecoder.ToArray` handle objects up to the largest
+  .NET array, about 2 GB. Larger objects, up to the RFC's limit of 942,574,504,275 octets, are
+  encoded from a seekable stream and written out with `RaptorQDecoder.WriteTo`.
+- The decoder keeps every recovered block in memory until it is discarded.
+- This is a preview release. The API may change before 1.0.
+
+## Patents
+
+Qualcomm holds patents on RaptorQ. Its statement to the IETF,
+[IPR disclosure 2554](https://datatracker.ietf.org/ipr/2554/), says it will not assert the claims
+needed to implement RFC 6330 against a device that fully implements RFC 6330 and does not
+implement any wireless wide-area standard. For devices that do implement a wireless wide-area
+standard, such as cellular handsets and equipment, it offers licenses instead. The statement has
+further conditions, among them that it does not apply to a party that asserts its own patents
+against Qualcomm.
+
+The MIT license of this code grants no patent rights from Qualcomm or anyone else. Read the
+statement yourself, and ask a patent attorney if it matters to what you are building. Nothing
+here is legal advice.
+
+## How it was built
+
+The code was written by AI coding agents working from the text of RFC 6330, directed and checked
+by Steven Cheatham. The first version, from September 2025, already reproduced the test vectors.
+The solver, the support for several source blocks and sub-blocks, the wire formats and the public
+API were rebuilt in December 2026 to cover the whole standard. The commit history shows each step.
+
+## License
+
+[MIT](LICENSE)

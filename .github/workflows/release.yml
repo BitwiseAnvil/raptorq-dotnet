@@ -1,0 +1,61 @@
+name: Release
+
+# Publishes the package to nuget.org when a version tag such as v0.1.0-preview is pushed.
+#
+# No API key is stored. nuget.org Trusted Publishing gives this workflow a key that lasts one
+# hour. That needs, once:
+#   - on nuget.org, under your user name > Trusted Publishing, a policy with repository owner
+#     BitwiseAnvil, repository raptorq-dotnet and workflow file release.yml;
+#   - in this repository, an Actions variable NUGET_USER holding the nuget.org user name.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets the job request the token that nuget.org exchanges for a key
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check that the tag matches the package version
+        shell: bash
+        run: |
+          version=$(dotnet msbuild RaptorQ/RaptorQ.csproj -getProperty:Version)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package version $version." >&2
+            exit 1
+          fi
+
+      - name: Build
+        run: dotnet build RaptorQ.slnx -c Release
+
+      - name: Unit tests
+        run: dotnet test RaptorQ.slnx -c Release --no-build
+
+      - name: Official test vectors
+        run: dotnet run --project RaptorQ.TestVectorVerifier -c Release --no-build
+
+      - name: Pack
+        run: dotnet pack RaptorQ/RaptorQ.csproj -c Release --no-build -o artifacts
+
+      - name: NuGet login
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # Pushing the .nupkg also pushes the .snupkg symbol package next to it.
+      - name: Publish
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json
