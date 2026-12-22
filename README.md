@@ -1,5 +1,8 @@
 # RaptorQ for .NET
 
+[![NuGet](https://img.shields.io/nuget/vpre/RaptorQ?label=NuGet)](https://www.nuget.org/packages/RaptorQ)
+[![CI](https://github.com/BitwiseAnvil/raptorq-dotnet/actions/workflows/ci.yml/badge.svg)](https://github.com/BitwiseAnvil/raptorq-dotnet/actions/workflows/ci.yml)
+
 A C# implementation of RaptorQ, the forward error correction code of
 [RFC 6330](https://www.rfc-editor.org/rfc/rfc6330). No dependencies.
 
@@ -21,7 +24,7 @@ impossible.
 dotnet add package RaptorQ --prerelease
 ```
 
-The package targets .NET 10.
+The package is [RaptorQ on nuget.org](https://www.nuget.org/packages/RaptorQ). It targets .NET 10.
 
 ## Use
 
