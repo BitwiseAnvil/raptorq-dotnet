@@ -23,7 +23,7 @@ internal readonly struct ObjectPartition
     {
         if (information.SymbolSize == 0)
         {
-            throw new ArgumentException("The transmission information is not initialized.", nameof(information));
+            throw new ArgumentException("The transmission information is not initialized.", "transmissionInformation");
         }
 
         _transferLength = information.TransferLength;

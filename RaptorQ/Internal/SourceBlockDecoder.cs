@@ -28,6 +28,13 @@ internal sealed class SourceBlockDecoder
 
     public bool IsComplete { get; private set; }
 
+    /// <summary>
+    /// The most encoding symbols a block keeps: K plus this margin. A block that has not been
+    /// recovered by then is not going to be, short of a set of symbols no encoder would send by
+    /// chance, so further symbols are ignored and memory stays bounded.
+    /// </summary>
+    private int MaxStoredSymbols => _parameters.K + 64 + (_parameters.K >> 4);
+
     /// <summary>The number of distinct encoding symbols received so far.</summary>
     public int ReceivedSymbolCount => _sourceCount + (_repairIds?.Count ?? 0);
 
@@ -63,7 +70,7 @@ internal sealed class SourceBlockDecoder
         else
         {
             _repairSet ??= new HashSet<int>();
-            if (!_repairSet.Add(encodingSymbolId))
+            if (ReceivedSymbolCount >= MaxStoredSymbols || !_repairSet.Add(encodingSymbolId))
             {
                 return;
             }
@@ -82,8 +89,14 @@ internal sealed class SourceBlockDecoder
         {
             // Section 5.8 states the recovery requirements at K', K'+1 and K'+2 received symbols,
             // where the K' - K padding symbols count as received. So a solve is attempted as soon
-            // as K symbols have arrived, and again with every further symbol.
-            TryDecode(solver);
+            // as K symbols have arrived, and again with every further symbol. A solve that still
+            // fails after 8 extra symbols is not failing by chance, so from there on it is retried
+            // only when the number of extra symbols doubles.
+            int extra = ReceivedSymbolCount - k;
+            if (extra <= 8 || (extra & (extra - 1)) == 0)
+            {
+                TryDecode(solver);
+            }
         }
     }
 

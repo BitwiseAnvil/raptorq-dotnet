@@ -168,8 +168,8 @@ public sealed class RaptorQEncoder
             throw new ArgumentException("The destination is too short for the packet.", nameof(destination));
         }
 
-        new PayloadId(sourceBlockNumber, encodingSymbolId).WriteTo(destination);
         SourceBlockEncoder block = GetBlock(sourceBlockNumber);
+        new PayloadId(sourceBlockNumber, encodingSymbolId).WriteTo(destination);
         for (int i = 0; i < symbolCount; i++)
         {
             block.WriteSymbol(encodingSymbolId + i, destination.Slice(PayloadId.EncodedLength + (i * SymbolSize), SymbolSize));

@@ -175,7 +175,7 @@ block before its first repair symbol; source symbols cost nothing, because they 
 The arithmetic on symbols uses the processor's byte-shuffle instruction directly: AVX-512 where it
 exists, AVX2 otherwise, NEON on Arm. The solver is the sparse inactivation method of RFC 6330
 section 5.4.2; for the largest block it reduces a system of 57,326 unknowns to a dense core of
-about 500.
+a few hundred.
 
 Reproduce with `dotnet run --project RaptorQ.Benchmarks -c Release`.
 
@@ -201,8 +201,13 @@ quarter of a microsecond. A receiver that loses nothing does no decoding at all.
   a few times the size of the block.
 - `RaptorQEncoder` over an array and `RaptorQDecoder.ToArray` handle objects up to the largest
   .NET array, about 2 GB. Larger objects, up to the RFC's limit of 942,574,504,275 octets, are
-  encoded from a seekable stream and written out with `RaptorQDecoder.WriteTo`.
-- The decoder keeps every recovered block in memory until it is discarded.
+  encoded from a seekable stream. On the receiving side, write each source block out with
+  `WriteSourceBlockTo` as it completes and free it with `ReleaseSourceBlock`; otherwise the
+  decoder keeps every recovered block in memory.
+- The decoder allocates what the transmission information describes. If that information comes
+  from a network, check its transfer length and symbol size against your own limits before you
+  create a decoder. A block keeps at most its number of source symbols plus a small margin of
+  received symbols.
 - This is a preview release. The API may change before 1.0.
 
 ## Patents

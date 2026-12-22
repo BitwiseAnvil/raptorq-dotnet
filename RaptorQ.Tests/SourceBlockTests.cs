@@ -105,6 +105,50 @@ public sealed class SourceBlockTests
         Assert.True(decoder.ReceivedSymbolCount <= k + 3);
     }
 
+    [Theory]
+    [InlineData(10)]
+    [InlineData(1000)]
+    [InlineData(20000)]
+    public void SolverGrowsItsInactiveColumnsWhenThereIsNoRoom(int k)
+    {
+        // With no room set aside beyond the PI columns, the bit matrix has to grow during the solve.
+        const int SymbolSize = 4;
+        byte[] source = TestData.Random(k * SymbolSize, k);
+        var encoder = new SourceBlockEncoder(k, SymbolSize, new TestData.ArraySymbols(source, SymbolSize));
+        var decoder = new SourceBlockDecoder(k, SymbolSize);
+        var solver = new InactivationSolver { InactiveColumnSlack = 0 };
+        byte[] symbol = new byte[SymbolSize];
+
+        for (int esi = k; !decoder.IsComplete; esi++)
+        {
+            encoder.WriteSymbol(esi, symbol);
+            decoder.AddSymbol(esi, symbol, solver);
+        }
+
+        Assert.True(SourceRecovered(decoder, source, SymbolSize));
+        Assert.True(solver.LastInactiveColumnCount > new BlockParameters(k).P);
+    }
+
+    [Fact]
+    public void SymbolsThatNeverCompleteABlockAreNotStoredWithoutLimit()
+    {
+        // Thousands of repair symbols for a block the decoder cannot finish must not all be kept.
+        // Here they cannot finish it because every one is the same symbol under a different ID,
+        // which no encoder would send.
+        const int K = 20;
+        const int SymbolSize = 4;
+        var decoder = new SourceBlockDecoder(K, SymbolSize);
+        var solver = new InactivationSolver();
+        byte[] symbol = new byte[SymbolSize];
+
+        for (int esi = K; esi < K + 5000 && !decoder.IsComplete; esi++)
+        {
+            decoder.AddSymbol(esi, symbol, solver);
+        }
+
+        Assert.True(decoder.ReceivedSymbolCount <= K + 64 + (K >> 4));
+    }
+
     [Fact]
     public void AllSourceSymbolsCompleteTheBlockWithoutSolving()
     {

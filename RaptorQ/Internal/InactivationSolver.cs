@@ -89,6 +89,12 @@ internal sealed class InactivationSolver
     public int LastInactiveColumnCount { get; private set; }
 
     /// <summary>
+    /// Room for inactive columns beyond the PI columns before the bit matrix has to grow, or -1 for
+    /// the default. Tests set it to 0 to exercise the growth.
+    /// </summary>
+    internal int InactiveColumnSlack { get; set; } = -1;
+
+    /// <summary>
     /// Solves for the intermediate symbols.
     /// </summary>
     /// <param name="parameters">The parameters of the source block.</param>
@@ -151,8 +157,14 @@ internal sealed class InactivationSolver
             _inactiveColumns[column - w] = column;
         }
 
-        _wordsPerRow = Math.Max(1, (p + Math.Max(64, l / 32) + 63) >> 6);
-        EnsureLength(ref _inactiveBits, checked(binaryRows * _wordsPerRow));
+        int slack = InactiveColumnSlack >= 0 ? InactiveColumnSlack : Math.Max(64, l / 32);
+        _wordsPerRow = Math.Max(1, (p + slack + 63) >> 6);
+        if ((long)binaryRows * _wordsPerRow > Array.MaxLength)
+        {
+            return false;
+        }
+
+        EnsureLength(ref _inactiveBits, binaryRows * _wordsPerRow);
         Array.Clear(_inactiveBits, 0, binaryRows * _wordsPerRow);
 
         EnsureLength(ref _activeCount, binaryRows);
@@ -231,9 +243,9 @@ internal sealed class InactivationSolver
                 int column = _rowColumns[i];
                 if (column < w && column != pivotColumn && _columnState[column] == Active)
                 {
-                    if (inactiveCount == _wordsPerRow << 6)
+                    if (inactiveCount == _wordsPerRow << 6 && !GrowInactiveBits(binaryRows))
                     {
-                        GrowInactiveBits(binaryRows);
+                        return false;
                     }
 
                     int index = inactiveCount++;
@@ -289,9 +301,9 @@ internal sealed class InactivationSolver
         {
             if (_columnState[column] == Active)
             {
-                if (inactiveCount == _wordsPerRow << 6)
+                if (inactiveCount == _wordsPerRow << 6 && !GrowInactiveBits(binaryRows))
                 {
-                    GrowInactiveBits(binaryRows);
+                    return false;
                 }
 
                 int index = inactiveCount++;
@@ -308,12 +320,15 @@ internal sealed class InactivationSolver
         int u = inactiveCount;
         int remainingRows = binaryRows - pivotCount;
         int denseRows = remainingRows + h;
-        if (denseRows < u)
+        if (denseRows < u || (long)denseRows * u > Array.MaxLength)
         {
+            // Too few rows to determine the inactive columns, or a dense system too large to hold.
+            // The second cannot happen with symbols an encoder would send in practice; it is a
+            // limit on what a hostile choice of symbols can make the solver do.
             return false;
         }
 
-        EnsureLength(ref _dense, checked(denseRows * u));
+        EnsureLength(ref _dense, denseRows * u);
         Array.Clear(_dense, 0, denseRows * u);
         EnsureLength(ref _denseSymbol, denseRows);
         EnsureLength(ref _denseIsHdpc, denseRows);
@@ -674,10 +689,15 @@ internal sealed class InactivationSolver
         }
     }
 
-    private void GrowInactiveBits(int binaryRows)
+    private bool GrowInactiveBits(int binaryRows)
     {
         int newWords = _wordsPerRow * 2;
-        var grown = new ulong[checked(binaryRows * newWords)];
+        if ((long)binaryRows * newWords > Array.MaxLength)
+        {
+            return false;
+        }
+
+        var grown = new ulong[binaryRows * newWords];
         for (int row = 0; row < binaryRows; row++)
         {
             Array.Copy(_inactiveBits, row * _wordsPerRow, grown, row * newWords, _wordsPerRow);
@@ -685,6 +705,7 @@ internal sealed class InactivationSolver
 
         _inactiveBits = grown;
         _wordsPerRow = newWords;
+        return true;
     }
 
     private void BucketInsert(int row)

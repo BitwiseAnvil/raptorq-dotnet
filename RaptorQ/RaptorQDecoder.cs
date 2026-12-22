@@ -18,6 +18,14 @@ namespace RaptorQ;
 /// corrupted symbol can corrupt the whole object, so check the integrity of the result (RFC 6330
 /// section 6).
 /// </para>
+/// <para>
+/// The decoder also takes the transmission information at its word. A source block's memory, the
+/// number of source symbols times the symbol size, is allocated when the block's first symbol
+/// arrives, and a recovered block stays in memory until <see cref="ReleaseSourceBlock"/> is called.
+/// When the transmission information comes from a network, compare its
+/// <see cref="ObjectTransmissionInformation.TransferLength"/> and symbol size with what the
+/// application expects before creating a decoder.
+/// </para>
 /// <para>A decoder is not safe to use from several threads at once.</para>
 /// </remarks>
 public sealed class RaptorQDecoder
@@ -26,6 +34,7 @@ public sealed class RaptorQDecoder
     private readonly ObjectPartition _partition;
     private readonly SourceBlockDecoder?[] _blocks;
     private readonly InactivationSolver _solver = new();
+    private readonly bool[] _released;
     private int _incompleteBlocks;
 
     /// <summary>Creates a decoder for the object that the transmission information describes.</summary>
@@ -35,6 +44,7 @@ public sealed class RaptorQDecoder
         _partition = new ObjectPartition(transmissionInformation);
         _information = transmissionInformation;
         _blocks = new SourceBlockDecoder?[_partition.SourceBlockCount];
+        _released = new bool[_blocks.Length];
 
         // A block without symbols has nothing to receive.
         for (int sbn = 0; sbn < _blocks.Length; sbn++)
@@ -72,7 +82,16 @@ public sealed class RaptorQDecoder
     public bool IsSourceBlockComplete(int sourceBlockNumber)
     {
         CheckSourceBlockNumber(sourceBlockNumber, nameof(sourceBlockNumber));
-        return _partition.GetSourceSymbolCount(sourceBlockNumber) == 0 || _blocks[sourceBlockNumber] is { IsComplete: true };
+        return _released[sourceBlockNumber]
+            || _partition.GetSourceSymbolCount(sourceBlockNumber) == 0
+            || _blocks[sourceBlockNumber] is { IsComplete: true };
+    }
+
+    /// <summary>Returns the number of octets of the object that the given source block holds.</summary>
+    public long GetSourceBlockLength(int sourceBlockNumber)
+    {
+        CheckSourceBlockNumber(sourceBlockNumber, nameof(sourceBlockNumber));
+        return _partition.GetBlockLength(sourceBlockNumber);
     }
 
     /// <summary>Adds one encoding symbol. Duplicates and symbols of a recovered block are ignored.</summary>
@@ -121,11 +140,17 @@ public sealed class RaptorQDecoder
         int sbn = id.SourceBlockNumber;
         CheckSourceBlockNumber(sbn, nameof(packet));
 
-        int count = (symbols.Length + t - 1) / t;
+        long symbolCount = ((long)symbols.Length + t - 1) / t;
+        long lastSymbolId = id.EncodingSymbolId + symbolCount - 1;
+        if (lastSymbolId > PayloadId.MaxEncodingSymbolId)
+        {
+            throw new ArgumentException("The packet holds symbols past the largest encoding symbol ID, 16777215.", nameof(packet));
+        }
+
+        int count = (int)symbolCount;
+        int lastEsi = (int)lastSymbolId;
         int lastLength = symbols.Length - ((count - 1) * t);
-        int lastEsi = id.EncodingSymbolId + count - 1;
-        if (lastEsi > PayloadId.MaxEncodingSymbolId
-            || (lastLength != t && !IsUnpaddedLastSymbol(sbn, lastEsi, lastLength)))
+        if (lastLength != t && !IsUnpaddedLastSymbol(sbn, lastEsi, lastLength))
         {
             throw new ArgumentException("The packet does not hold a whole number of symbols.", nameof(packet));
         }
@@ -140,7 +165,8 @@ public sealed class RaptorQDecoder
 
     /// <summary>Copies the recovered object.</summary>
     /// <param name="destination">At least <see cref="TransferLength"/> octets.</param>
-    /// <exception cref="InvalidOperationException">The object is not complete.</exception>
+    /// <exception cref="InvalidOperationException">The object is not complete, or one of its source blocks has been released.</exception>
+    /// <exception cref="ArgumentException">The destination is shorter than the object.</exception>
     public void CopyTo(Span<byte> destination)
     {
         ThrowIfIncomplete();
@@ -161,7 +187,7 @@ public sealed class RaptorQDecoder
     }
 
     /// <summary>Returns the recovered object as a new array.</summary>
-    /// <exception cref="InvalidOperationException">The object is not complete, or is too large for one array.</exception>
+    /// <exception cref="InvalidOperationException">The object is not complete, is too large for one array, or one of its source blocks has been released.</exception>
     public byte[] ToArray()
     {
         ThrowIfIncomplete();
@@ -175,8 +201,13 @@ public sealed class RaptorQDecoder
         return result;
     }
 
-    /// <summary>Writes the recovered object to a stream. This works for objects of any size.</summary>
-    /// <exception cref="InvalidOperationException">The object is not complete.</exception>
+    /// <summary>
+    /// Writes the recovered object to a stream. Unlike <see cref="ToArray"/>, this is not limited to
+    /// the size of one array, but the whole object is still held in memory. For an object too large
+    /// for that, write each source block with <see cref="WriteSourceBlockTo"/> as it completes and
+    /// then call <see cref="ReleaseSourceBlock"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The object is not complete, or one of its source blocks has been released.</exception>
     public void WriteTo(Stream destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -191,10 +222,52 @@ public sealed class RaptorQDecoder
         }
     }
 
+    /// <summary>
+    /// Writes the octets of the object that one recovered source block holds. The blocks of an
+    /// object follow one another in order of source block number.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The source block is not complete, or has been released.</exception>
+    public void WriteSourceBlockTo(int sourceBlockNumber, Stream destination)
+    {
+        CheckSourceBlockNumber(sourceBlockNumber, nameof(sourceBlockNumber));
+        ArgumentNullException.ThrowIfNull(destination);
+        if (!IsSourceBlockComplete(sourceBlockNumber))
+        {
+            throw new InvalidOperationException("The source block has not been recovered yet.");
+        }
+
+        if (_released[sourceBlockNumber])
+        {
+            throw new InvalidOperationException("The source block has been released.");
+        }
+
+        if (_partition.GetBlockLength(sourceBlockNumber) > 0)
+        {
+            CopyBlock(sourceBlockNumber, default, destination);
+        }
+    }
+
+    /// <summary>
+    /// Frees the memory held for a recovered source block. The block stays complete, further
+    /// symbols for it are ignored, and its octets can no longer be read from this decoder.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The source block is not complete.</exception>
+    public void ReleaseSourceBlock(int sourceBlockNumber)
+    {
+        CheckSourceBlockNumber(sourceBlockNumber, nameof(sourceBlockNumber));
+        if (!IsSourceBlockComplete(sourceBlockNumber))
+        {
+            throw new InvalidOperationException("The source block has not been recovered yet.");
+        }
+
+        _released[sourceBlockNumber] = true;
+        _blocks[sourceBlockNumber] = null;
+    }
+
     private void AddSymbolCore(int sourceBlockNumber, int encodingSymbolId, ReadOnlySpan<byte> symbol)
     {
         int k = _partition.GetSourceSymbolCount(sourceBlockNumber);
-        if (k == 0)
+        if (k == 0 || _released[sourceBlockNumber])
         {
             return;
         }
@@ -288,6 +361,11 @@ public sealed class RaptorQDecoder
         if (!IsComplete)
         {
             throw new InvalidOperationException("The object has not been recovered yet.");
+        }
+
+        if (Array.IndexOf(_released, true) >= 0)
+        {
+            throw new InvalidOperationException("A source block of the object has been released, so the whole object is no longer available.");
         }
     }
 }

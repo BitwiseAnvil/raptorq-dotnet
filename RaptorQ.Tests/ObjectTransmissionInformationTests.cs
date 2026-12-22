@@ -120,6 +120,14 @@ public sealed class ObjectTransmissionInformationTests
         _ = ObjectTransmissionInformation.Derive(64L * 5100, 64, workingMemory: 640);
 
         Assert.Throws<ArgumentException>(() => ObjectTransmissionInformation.Derive(1000, 62, workingMemory: 1 << 20, symbolAlignment: 4));
+
+        // A sub-symbol bound larger than the symbol leaves one sub-block, whatever its size.
+        Assert.Equal(1, ObjectTransmissionInformation.Derive(1000, 1024, 1 << 20, 4, 1 << 30).SubBlockCount);
+        Assert.Equal(1, ObjectTransmissionInformation.Derive(1000, 1024, 1 << 20, 4, int.MaxValue).SubBlockCount);
+
+        // Too large for the symbol size: more than 255 blocks of 56,403 symbols.
+        var tooLarge = Assert.Throws<ArgumentException>(() => ObjectTransmissionInformation.Create(20_000_000, 1));
+        Assert.Equal("symbolSize", tooLarge.ParamName);
     }
 
     [Theory]

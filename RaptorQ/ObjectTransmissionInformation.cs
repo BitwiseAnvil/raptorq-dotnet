@@ -110,6 +110,8 @@ public readonly struct ObjectTransmissionInformation : IEquatable<ObjectTransmis
     /// The symbol alignment is 4, as RFC 6330 recommends, when the symbol size is a multiple of 4;
     /// otherwise it is 2 or 1.
     /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">A value is outside the range RFC 6330 allows.</exception>
+    /// <exception cref="ArgumentException">The object would need more than 255 source blocks at this symbol size.</exception>
     public static ObjectTransmissionInformation Create(long transferLength, int symbolSize)
     {
         if (symbolSize < 1 || symbolSize > MaxSymbolSize)
@@ -117,8 +119,20 @@ public readonly struct ObjectTransmissionInformation : IEquatable<ObjectTransmis
             throw new ArgumentOutOfRangeException(nameof(symbolSize), symbolSize, "The symbol size must be between 1 and 65535 octets.");
         }
 
+        if (transferLength < 0 || transferLength > MaxTransferLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(transferLength), transferLength, "The transfer length must be between 0 and 942574504275 octets.");
+        }
+
+        long totalSymbols = (transferLength + symbolSize - 1) / symbolSize;
+        long sourceBlocks = Math.Max(1, (totalSymbols + MaxSourceSymbolsPerBlock - 1) / MaxSourceSymbolsPerBlock);
+        if (sourceBlocks > MaxSourceBlockCount)
+        {
+            throw new ArgumentException("The object is too large for this symbol size: it would need more than 255 source blocks. Use a larger symbol size.", nameof(symbolSize));
+        }
+
         int alignment = symbolSize % 4 == 0 ? 4 : (symbolSize % 2 == 0 ? 2 : 1);
-        return Derive(transferLength, symbolSize, long.MaxValue, alignment);
+        return new ObjectTransmissionInformation(transferLength, symbolSize, (int)sourceBlocks, 1, alignment);
     }
 
     /// <summary>
@@ -157,7 +171,7 @@ public readonly struct ObjectTransmissionInformation : IEquatable<ObjectTransmis
 
         int t = maxPayloadSize;
         long kt = (transferLength + t - 1) / t;
-        int nMax = Math.Max(1, t / (subSymbolSizeFactor * symbolAlignment));
+        int nMax = (int)Math.Max(1, t / ((long)subSymbolSizeFactor * symbolAlignment));
 
         int largestBlock = SymbolsPerBlockLimit(workingMemory, t, symbolAlignment, nMax);
         if (largestBlock == 0)

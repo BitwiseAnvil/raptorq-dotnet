@@ -271,6 +271,45 @@ public sealed class EncoderDecoderTests
     }
 
     [Fact]
+    public void BlocksCanBeWrittenAndReleasedAsTheyComplete()
+    {
+        const int T = 16;
+        byte[] data = TestData.Random((30 * T) - 5, 17);
+        var information = new ObjectTransmissionInformation(data.Length, T, sourceBlockCount: 3);
+        var encoder = new RaptorQEncoder(data, information);
+        var decoder = new RaptorQDecoder(information);
+        var output = new MemoryStream();
+        byte[] symbol = new byte[T];
+
+        for (int sbn = 0; sbn < 3; sbn++)
+        {
+            Assert.Throws<InvalidOperationException>(() => decoder.WriteSourceBlockTo(sbn, output));
+            Assert.Throws<InvalidOperationException>(() => decoder.ReleaseSourceBlock(sbn));
+
+            for (int esi = 3; !decoder.IsSourceBlockComplete(sbn); esi++)
+            {
+                encoder.WriteSymbol(sbn, esi, symbol);
+                decoder.AddSymbol(sbn, esi, symbol);
+            }
+
+            long before = output.Length;
+            decoder.WriteSourceBlockTo(sbn, output);
+            Assert.Equal(decoder.GetSourceBlockLength(sbn), output.Length - before);
+            decoder.ReleaseSourceBlock(sbn);
+
+            // A released block stays complete and ignores further symbols.
+            Assert.True(decoder.IsSourceBlockComplete(sbn));
+            decoder.AddSymbol(sbn, 0, symbol);
+            Assert.Throws<InvalidOperationException>(() => decoder.WriteSourceBlockTo(sbn, output));
+        }
+
+        Assert.True(decoder.IsComplete);
+        Assert.Equal(data, output.ToArray());
+        Assert.Throws<InvalidOperationException>(() => decoder.ToArray());
+        Assert.Throws<InvalidOperationException>(() => decoder.WriteTo(new MemoryStream()));
+    }
+
+    [Fact]
     public void MoreBlocksThanSymbolsLeavesTheLastBlocksEmpty()
     {
         const int T = 8;
