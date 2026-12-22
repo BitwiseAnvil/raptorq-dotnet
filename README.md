@@ -234,6 +234,9 @@ by Steven Cheatham. The first version, from September 2025, already reproduced t
 The solver, the support for several source blocks and sub-blocks, the wire formats and the public
 API were rebuilt in December 2026 to cover the whole standard. The commit history shows each step.
 
+The longer account, with what RaptorQ is and how the library was tested and tuned, is in
+[Any N pieces: a high-performance RaptorQ in C#](https://stevencheatham.com/writing/any-n/).
+
 ## Work with Bitwise Anvil
 
 This library is built by **[Steven Cheatham](https://stevencheatham.com/)** of
